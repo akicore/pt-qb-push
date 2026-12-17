@@ -72,6 +72,21 @@ export const GeneralTab: React.FC<GeneralTabProps> = ({
 
         <label className="flex items-center justify-between gap-3 border-t border-slate-100 py-1 pt-2.5 cursor-pointer">
           <div>
+            <div className="text-xs font-medium text-slate-800">在种子列表页显示快捷推送与勾选框</div>
+            <div className="text-[11px] text-slate-500">
+              在 PT 站种子列表每行标题前添加快捷推送按钮与勾选框，支持一键选目录推送和吸底批量推送
+            </div>
+          </div>
+          <input
+            type="checkbox"
+            checked={settings.ui.enableListEnhancement}
+            onChange={(e) => onUpdateUI({ enableListEnhancement: e.target.checked })}
+            className="h-4 w-4 accent-blue-600 cursor-pointer"
+          />
+        </label>
+
+        <label className="flex items-center justify-between gap-3 border-t border-slate-100 py-1 pt-2.5 cursor-pointer">
+          <div>
             <div className="text-xs font-medium text-slate-800">打开 PT 站时默认展开右侧悬浮菜单</div>
             <div className="text-[11px] text-slate-500">关闭时仅显示悬浮图标，点击后再展开操作按钮</div>
           </div>

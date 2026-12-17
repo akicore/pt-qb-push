@@ -29,6 +29,7 @@ interface PushToQBModalProps {
   lastDirectoryByDownloader?: Record<string, string>;
   siteMatch: MatchedSiteInfo;
   onClose: () => void;
+  onPushSuccess?: () => void;
   onNotify: (msg: string, type?: "success" | "error" | "warning" | "info") => void;
 }
 
@@ -40,6 +41,7 @@ export const PushToQBModal: React.FC<PushToQBModalProps> = ({
   lastDirectoryByDownloader,
   siteMatch,
   onClose,
+  onPushSuccess,
   onNotify,
 }) => {
   const [selectedDownloaderId, setSelectedDownloaderId] = useState<string>("");
@@ -144,6 +146,7 @@ export const PushToQBModal: React.FC<PushToQBModalProps> = ({
 
         if (res.success) {
           const dirLabel = activeDirectory?.name || activeDirectory?.path || activeDirectory?.category || "默认目录";
+          onPushSuccess?.();
           onNotify(
             `推送成功：${activeDownloader.name} → ${dirLabel}${finalTag ? ` [标签: ${finalTag}]` : ""}`,
             "success",
@@ -180,6 +183,7 @@ export const PushToQBModal: React.FC<PushToQBModalProps> = ({
             needSiteConfig: res.needSiteConfig,
           });
         } else if (res.failedCount === 0) {
+          onPushSuccess?.();
           onNotify(`批量推送成功：共 ${res.successCount} 个种子已添加到 ${activeDownloader.name}`, "success");
           onClose();
         } else if (res.successCount > 0) {

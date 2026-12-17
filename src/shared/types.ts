@@ -57,6 +57,7 @@ export interface UIPreferences {
   defaultOpenMenu: boolean;
   showContextMenu: boolean;
   enableDragDrop: boolean;
+  enableListEnhancement: boolean;
 }
 
 export interface ExtensionSettings {
@@ -78,6 +79,7 @@ export const DEFAULT_EXTENSION_SETTINGS: ExtensionSettings = {
     defaultOpenMenu: false,
     showContextMenu: true,
     enableDragDrop: true,
+    enableListEnhancement: true,
   },
 };
 

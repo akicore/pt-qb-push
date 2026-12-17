@@ -8,6 +8,16 @@ import type { ExtensionSettings, MatchedSiteInfo } from "~/shared/types.ts";
 import { copyText, detectPageType, extractIdFromUrl, type PageType } from "./pageDetector.ts";
 import { PushToQBModal } from "./components/PushToQBModal.tsx";
 import { AdvancedListModal } from "./components/AdvancedListModal.tsx";
+import { QuickPushPopover, type QuickPushTarget } from "./components/QuickPushPopover.tsx";
+import { BatchPushBar } from "./components/BatchPushBar.tsx";
+import {
+  cloneCleanDocument,
+  INLINE_CONTROL_ATTR,
+  INLINE_STYLE_ID,
+  matchTorrentsToLiveAnchors,
+  type MatchedListRow,
+} from "./listRowMatcher.ts";
+import { ListRowEnhancer } from "./listRowEnhancer.ts";
 
 const CUSTOM_DRAG_MIME = "text/json+ptqb";
 const SIMPLE_URL_REGEX = /https?:\/\/[^\s]+/g;
@@ -44,14 +54,24 @@ export const ContentApp: React.FC<ContentAppProps> = ({ siteMatch, routeVersion 
 
   // Modals
   const [pushTorrents, setPushTorrents] = useState<Partial<ITorrent>[]>([]);
+  const [pendingModalRowKeys, setPendingModalRowKeys] = useState<string[]>([]);
   const [showPushModal, setShowPushModal] = useState(false);
   const [listTorrents, setListTorrents] = useState<ITorrent[]>([]);
   const [showAdvancedList, setShowAdvancedList] = useState(false);
+
+  // List page inline enhancement
+  const [siteReadyVersion, setSiteReadyVersion] = useState(0);
+  const [matchedRows, setMatchedRows] = useState<MatchedListRow[]>([]);
+  const [selectedRowKeys, setSelectedRowKeys] = useState<Set<string>>(() => new Set());
+  const [pushedRowKeys, setPushedRowKeys] = useState<Set<string>>(() => new Set());
+  const [pushingRowKeys, setPushingRowKeys] = useState<Set<string>>(() => new Set());
+  const [quickPushTarget, setQuickPushTarget] = useState<QuickPushTarget | null>(null);
 
   // Toast
   const [toast, setToast] = useState<ToastMessage | null>(null);
 
   const siteRef = useRef<TSite | null>(null);
+  const enhancerRef = useRef<ListRowEnhancer | null>(null);
   const dragStateRef = useRef<{
     active: boolean;
     moved: boolean;
@@ -98,23 +118,219 @@ export const ContentApp: React.FC<ContentAppProps> = ({ siteMatch, routeVersion 
     };
   }, []);
 
+  const siteOverrideKey = JSON.stringify(settings?.siteOverrides[siteMatch.siteId] ?? null);
+
   // Build site instance & detect page type on mount and SPA route changes
   const refreshSiteAndPageType = useCallback(async () => {
     try {
-      const currentSettings = settings ?? (await loadSettings());
+      const currentSettings = await loadSettings();
       const override = currentSettings.siteOverrides[siteMatch.siteId];
       const instance = await createSiteInstanceForMatch(siteMatch, override);
       siteRef.current = instance;
       setPageType(detectPageType(instance, window.location.href));
+      setSiteReadyVersion((v) => v + 1);
     } catch (err) {
       console.warn("[PT-QB] Failed to init site instance:", err);
       setPageType("other");
     }
-  }, [siteMatch, settings]);
+  }, [siteMatch, siteOverrideKey]);
 
   useEffect(() => {
     refreshSiteAndPageType();
   }, [routeVersion, refreshSiteAndPageType]);
+
+  // 路由切换时清空旧页面的勾选与快捷浮层
+  useEffect(() => {
+    setSelectedRowKeys(new Set());
+    setQuickPushTarget(null);
+  }, [routeVersion]);
+
+  const handleToggleRowSelect = useCallback((key: string) => {
+    setSelectedRowKeys((prev) => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+  }, []);
+
+  const handleQuickPushClick = useCallback((row: MatchedListRow, anchorRect: DOMRect) => {
+    setQuickPushTarget((prev) =>
+      prev && prev.key === row.key ? null : { key: row.key, torrent: row.torrent, anchorRect },
+    );
+  }, []);
+
+  const markKeysPushing = useCallback((keys: string[], pushing: boolean) => {
+    setPushingRowKeys((prev) => {
+      const next = new Set(prev);
+      for (const k of keys) {
+        if (pushing) next.add(k);
+        else next.delete(k);
+      }
+      return next;
+    });
+  }, []);
+
+  const markKeysPushed = useCallback((keys: string[]) => {
+    if (keys.length === 0) return;
+    setPushedRowKeys((prev) => {
+      const next = new Set(prev);
+      for (const k of keys) next.add(k);
+      return next;
+    });
+  }, []);
+
+  // 种子列表页行内快捷推送按钮与勾选框注入（支持 SPA 异步加载和翻页）
+  const enableListEnhancement = settings ? settings.ui.enableListEnhancement !== false : false;
+
+  useEffect(() => {
+    if (!enableListEnhancement || pageType !== "list" || !siteRef.current) {
+      enhancerRef.current?.destroy();
+      enhancerRef.current = null;
+      setMatchedRows([]);
+      setSelectedRowKeys(new Set());
+      setQuickPushTarget(null);
+      return;
+    }
+
+    const instance = siteRef.current;
+    if (!enhancerRef.current) {
+      enhancerRef.current = new ListRowEnhancer(document, {
+        onToggleSelect: handleToggleRowSelect,
+        onQuickPushClick: handleQuickPushClick,
+      });
+    } else {
+      enhancerRef.current.setCallbacks({
+        onToggleSelect: handleToggleRowSelect,
+        onQuickPushClick: handleQuickPushClick,
+      });
+    }
+
+    let cancelled = false;
+    let scanning = false;
+    let rerunRequested = false;
+    let debounceTimer: number | null = null;
+
+    const isOwnNode = (node: Node): boolean => {
+      if (!(node instanceof Element)) return false;
+      if (node.id === "pt-qb-push-shadow-host" || node.id === INLINE_STYLE_ID) return true;
+      if (node.hasAttribute(INLINE_CONTROL_ATTR)) return true;
+      return Boolean(node.closest(`[${INLINE_CONTROL_ATTR}]`));
+    };
+
+    const runScan = async () => {
+      if (cancelled) return;
+      if (scanning) {
+        rerunRequested = true;
+        return;
+      }
+      scanning = true;
+      try {
+        const cleanDoc = cloneCleanDocument(document);
+        const parsed = await instance.transformListPage(cleanDoc);
+        if (cancelled) return;
+
+        const torrents = parsed?.torrents ?? [];
+        const matches = matchTorrentsToLiveAnchors(document, instance, torrents, window.location.href);
+        if (cancelled) return;
+
+        enhancerRef.current?.reconcile(matches);
+        setMatchedRows(matches);
+
+        const validKeys = new Set(matches.map((m) => m.key));
+        setSelectedRowKeys((prev) => {
+          if (prev.size === 0) return prev;
+          let changed = false;
+          const next = new Set<string>();
+          prev.forEach((k) => {
+            if (validKeys.has(k)) next.add(k);
+            else changed = true;
+          });
+          return changed ? next : prev;
+        });
+      } catch (err) {
+        console.warn("[PT-QB] List enhancement scan skipped:", err);
+      } finally {
+        scanning = false;
+        if (rerunRequested && !cancelled) {
+          rerunRequested = false;
+          scheduleScan(240);
+        }
+      }
+    };
+
+    const scheduleScan = (delayMs = 260) => {
+      if (cancelled) return;
+      if (debounceTimer !== null) {
+        window.clearTimeout(debounceTimer);
+      }
+      debounceTimer = window.setTimeout(() => {
+        debounceTimer = null;
+        runScan();
+      }, delayMs);
+    };
+
+    // 首次扫描
+    runScan();
+
+    // 监听 SPA 异步加载、翻页与筛选后的列表刷新
+    const observer = new MutationObserver((mutations) => {
+      let hasExternalChange = false;
+      for (const m of mutations) {
+        if (m.target instanceof Element && isOwnNode(m.target)) continue;
+        for (const n of m.addedNodes) {
+          if (!isOwnNode(n)) {
+            hasExternalChange = true;
+            break;
+          }
+        }
+        if (hasExternalChange) break;
+        for (const n of m.removedNodes) {
+          if (!isOwnNode(n)) {
+            hasExternalChange = true;
+            break;
+          }
+        }
+        if (hasExternalChange) break;
+      }
+      if (hasExternalChange) {
+        scheduleScan(280);
+      }
+    });
+
+    const observeTarget = document.body || document.documentElement;
+    if (observeTarget) {
+      observer.observe(observeTarget, { childList: true, subtree: true });
+    }
+
+    return () => {
+      cancelled = true;
+      if (debounceTimer !== null) {
+        window.clearTimeout(debounceTimer);
+      }
+      observer.disconnect();
+    };
+  }, [
+    enableListEnhancement,
+    pageType,
+    routeVersion,
+    siteReadyVersion,
+    handleToggleRowSelect,
+    handleQuickPushClick,
+  ]);
+
+  // 组件卸载时彻底移除注入的行内控件与样式
+  useEffect(() => {
+    return () => {
+      enhancerRef.current?.destroy();
+      enhancerRef.current = null;
+    };
+  }, []);
+
+  // 将选中/推送中/已推送状态同步到行内控件 DOM
+  useEffect(() => {
+    enhancerRef.current?.syncStates(selectedRowKeys, pushedRowKeys, pushingRowKeys);
+  }, [selectedRowKeys, pushedRowKeys, pushingRowKeys, matchedRows]);
 
   // Keep floating button inside viewport on window resize
   useEffect(() => {
@@ -169,7 +385,7 @@ export const ContentApp: React.FC<ContentAppProps> = ({ siteMatch, routeVersion 
       notify("当前站点解析器未就绪", "error");
       return [];
     }
-    const result = await instance.transformListPage(document.cloneNode(true) as Document);
+    const result = await instance.transformListPage(cloneCleanDocument(document));
     const items = result?.torrents ?? [];
     if (items.length === 0) {
       notify("未能从当前页面解析到任何种子", "warning");
@@ -198,12 +414,14 @@ export const ContentApp: React.FC<ContentAppProps> = ({ siteMatch, routeVersion 
       if (pageType === "detail") {
         const torrent = await parseDetailPage();
         if (torrent) {
+          setPendingModalRowKeys([]);
           setPushTorrents([torrent]);
           setShowPushModal(true);
         }
       } else {
         const torrents = await parseListPage();
         if (torrents.length > 0) {
+          setPendingModalRowKeys([]);
           setPushTorrents(torrents);
           setShowPushModal(true);
         }
@@ -349,6 +567,7 @@ export const ContentApp: React.FC<ContentAppProps> = ({ siteMatch, routeVersion 
     }
 
     if (droppedTorrents.length > 0) {
+      setPendingModalRowKeys([]);
       setPushTorrents(droppedTorrents);
       setShowPushModal(true);
     } else {
@@ -459,6 +678,45 @@ export const ContentApp: React.FC<ContentAppProps> = ({ siteMatch, routeVersion 
         </div>
       </div>
 
+      {/* Quick Push Popover (anchored next to inline row push button) */}
+      <QuickPushPopover
+        target={quickPushTarget}
+        isPushed={quickPushTarget ? pushedRowKeys.has(quickPushTarget.key) : false}
+        downloaders={settings?.downloaders ?? []}
+        lastDownloaderId={settings?.ui.lastDownloaderId}
+        lastDirectoryByDownloader={settings?.ui.lastDirectoryByDownloader}
+        siteMatch={siteMatch}
+        onClose={() => setQuickPushTarget(null)}
+        onPushingChange={(key, pushing) => markKeysPushing([key], pushing)}
+        onPushed={(key) => markKeysPushed([key])}
+        onOpenAdvanced={(torrent, key) => {
+          setPendingModalRowKeys([key]);
+          setPushTorrents([torrent]);
+          setShowPushModal(true);
+        }}
+        onNotify={notify}
+      />
+
+      {/* Sticky Bottom Batch Push Bar (visible when >= 1 list row checkbox is checked) */}
+      <BatchPushBar
+        matchedRows={matchedRows}
+        selectedKeys={selectedRowKeys}
+        downloaders={settings?.downloaders ?? []}
+        lastDownloaderId={settings?.ui.lastDownloaderId}
+        lastDirectoryByDownloader={settings?.ui.lastDirectoryByDownloader}
+        siteMatch={siteMatch}
+        onSelectKeys={setSelectedRowKeys}
+        onClearSelection={() => setSelectedRowKeys(new Set())}
+        onPushingChange={markKeysPushing}
+        onPushed={markKeysPushed}
+        onOpenAdvancedPush={(torrents, keys) => {
+          setPendingModalRowKeys(keys);
+          setPushTorrents(torrents);
+          setShowPushModal(true);
+        }}
+        onNotify={notify}
+      />
+
       {/* Push to QB Modal */}
       <PushToQBModal
         open={showPushModal}
@@ -467,7 +725,21 @@ export const ContentApp: React.FC<ContentAppProps> = ({ siteMatch, routeVersion 
         lastDownloaderId={settings?.ui.lastDownloaderId}
         lastDirectoryByDownloader={settings?.ui.lastDirectoryByDownloader}
         siteMatch={siteMatch}
-        onClose={() => setShowPushModal(false)}
+        onClose={() => {
+          setShowPushModal(false);
+          setPendingModalRowKeys([]);
+        }}
+        onPushSuccess={() => {
+          if (pendingModalRowKeys.length > 0) {
+            markKeysPushed(pendingModalRowKeys);
+            setSelectedRowKeys((prev) => {
+              if (prev.size === 0) return prev;
+              const next = new Set(prev);
+              for (const k of pendingModalRowKeys) next.delete(k);
+              return next;
+            });
+          }
+        }}
         onNotify={notify}
       />
 
