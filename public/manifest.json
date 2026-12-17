@@ -1,0 +1,54 @@
+{
+  "manifest_version": 3,
+  "name": "PT-QB 助手",
+  "version": "1.0.0",
+  "description": "轻量 PT 推送 qBittorrent 插件：Token 授权多 QB 管理、目录绑定标签、右键推送与站内悬浮菜单",
+  "minimum_chrome_version": "116",
+  "icons": {
+    "16": "icons/16.png",
+    "32": "icons/32.png",
+    "48": "icons/48.png",
+    "128": "icons/128.png"
+  },
+  "action": {
+    "default_title": "PT-QB 助手",
+    "default_popup": "popup.html",
+    "default_icon": {
+      "16": "icons/16.png",
+      "32": "icons/32.png",
+      "48": "icons/48.png",
+      "128": "icons/128.png"
+    }
+  },
+  "options_ui": {
+    "page": "options.html",
+    "open_in_tab": true
+  },
+  "background": {
+    "service_worker": "background.js",
+    "type": "module"
+  },
+  "content_scripts": [
+    {
+      "matches": ["*://*/*"],
+      "exclude_matches": ["*://*/*.xml", "*://*/*.xml?*"],
+      "js": ["content-loader.js"],
+      "run_at": "document_idle"
+    }
+  ],
+  "permissions": [
+    "contextMenus",
+    "cookies",
+    "declarativeNetRequest",
+    "notifications",
+    "offscreen",
+    "storage"
+  ],
+  "host_permissions": ["*://*/*"],
+  "web_accessible_resources": [
+    {
+      "resources": ["assets/*", "vendor/*", "icons/*"],
+      "matches": ["*://*/*"]
+    }
+  ]
+}

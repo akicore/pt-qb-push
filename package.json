@@ -1,0 +1,47 @@
+{
+  "name": "pt-qb-push",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "description": "轻量 Chrome PT 推送 qBittorrent 助手（Token 授权、目录绑定标签、右键推送、站内悬浮菜单与高级列表）",
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "build:zip": "node scripts/build.mjs --zip",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "sync:sites": "node scripts/sync-ptd-sites.mjs"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "dependencies": {
+    "@noble/ciphers": "^2.1.0",
+    "@noble/hashes": "^2.0.1",
+    "axios": "^1.8.4",
+    "date-fns": "^4.1.0",
+    "es-toolkit": "^1.35.0",
+    "lucide-react": "^0.487.0",
+    "nanoid": "^5.1.5",
+    "parse-torrent": "^11.0.24",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0",
+    "sizzle": "^2.3.10",
+    "url-join": "^5.0.0",
+    "valid-filename": "^5.0.0"
+  },
+  "devDependencies": {
+    "@tailwindcss/vite": "^4.0.17",
+    "@types/chrome": "^0.0.317",
+    "@types/node": "^22.13.10",
+    "@types/parse-torrent": "^11.0.1",
+    "@types/react": "^19.0.12",
+    "@types/react-dom": "^19.0.4",
+    "@types/sizzle": "^2.3.10",
+    "@vitejs/plugin-react": "^4.3.4",
+    "fflate": "^0.8.2",
+    "tailwindcss": "^4.0.17",
+    "typescript": "^5.8.2",
+    "vite": "^6.2.4",
+    "vitest": "^3.0.9"
+  }
+}
