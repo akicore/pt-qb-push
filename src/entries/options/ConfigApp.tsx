@@ -84,8 +84,8 @@ export const ConfigApp: React.FC<ConfigAppProps> = ({ mode }) => {
             <div>
               <div className="flex items-center gap-2">
                 <h1 className="text-sm font-bold tracking-tight text-slate-900">PT-QB 助手</h1>
-                <span className="rounded bg-blue-50 px-1.5 py-0.5 text-[10px] font-medium text-blue-700">
-                  v{__EXT_VERSION__}
+                <span className="rounded bg-blue-50 px-1.5 py-0.5 font-mono text-[10px] font-medium text-blue-700">
+                  v{__EXT_VERSION__} · {__BUILD_TAG__}
                 </span>
               </div>
               <p className="text-[11px] text-slate-500">Token 鉴权多 QB 推种 · 免配置自动识别主流 PT 站</p>

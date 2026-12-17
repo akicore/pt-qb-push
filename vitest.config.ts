@@ -7,6 +7,7 @@ export default defineConfig({
   define: {
     __BROWSER__: JSON.stringify("chrome"),
     __EXT_VERSION__: JSON.stringify("1.0.0"),
+    __BUILD_TAG__: JSON.stringify("test"),
     __RESOURCE_SITE_ICONS__: JSON.stringify([]),
   },
   resolve: {

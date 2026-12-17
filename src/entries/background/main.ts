@@ -1,5 +1,5 @@
-import { registerMessageHandlers, sendRuntimeMessage, type MessageProtocol } from "@/messages.ts";
-import { appendLogDirect, clearLogs, loadLogs, LOGS_STORAGE_KEY } from "~/shared/logger.ts";
+import { registerMessageHandlers, sendRuntimeMessage, type DiagnosticsInfo, type MessageProtocol } from "@/messages.ts";
+import { appendLogDirect, clearLogs, loadLogs, writeLogEntrySerialized } from "~/shared/logger.ts";
 import { resolveEffectiveTag } from "~/shared/qbHelper.ts";
 import { loadSettings, saveSettings, subscribeSettings } from "~/shared/storage.ts";
 import type { ExtensionSettings, QBDirectory, QBDownloader } from "~/shared/types.ts";
@@ -60,6 +60,21 @@ async function forwardToOffscreen<
 // Context Menus (stateless ID encoding so MV3 Service Worker wake-ups never lose state)
 // -----------------------------------------------------------------------------
 let menuRebuildQueue: Promise<void> = Promise.resolve();
+let lastMenuCount: number | null = null;
+let lastMenuErrors: string[] = [];
+
+function extractIdFromLink(url?: string): string | undefined {
+  if (!url) return undefined;
+  try {
+    const u = new URL(url);
+    const id = u.searchParams.get("id");
+    if (id) return id;
+  } catch {
+    // ignore
+  }
+  const m = url.match(/(?:[?&]id=|\/torrents\/|\/details\/)(\d+)/i);
+  return m?.[1];
+}
 
 function encodeDownloaderMenuId(downloaderId: string): string {
   return `${ROOT_MENU_ID}::dl::${downloaderId}`;
@@ -88,13 +103,17 @@ function parseMenuId(menuId: string): { downloaderId: string; directoryId?: stri
   return null;
 }
 
-function createMenuItem(props: chrome.contextMenus.CreateProperties): Promise<void> {
+function createMenuItem(props: chrome.contextMenus.CreateProperties): Promise<boolean> {
   return new Promise((resolve) => {
     chrome.contextMenus.create(props, () => {
       if (chrome.runtime.lastError) {
-        console.warn("[PT-QB] contextMenus.create warning:", chrome.runtime.lastError.message);
+        const msg = chrome.runtime.lastError.message || "unknown contextMenus error";
+        lastMenuErrors.push(`${props.id}: ${msg}`);
+        console.warn("[PT-QB] contextMenus.create warning:", msg);
+        resolve(false);
+        return;
       }
-      resolve();
+      resolve(true);
     });
   });
 }
@@ -112,9 +131,17 @@ function formatDirectoryMenuTitle(downloader: QBDownloader, dir: QBDirectory): s
 
 async function rebuildContextMenusInternal(settings?: ExtensionSettings): Promise<void> {
   const cfg = settings ?? (await loadSettings());
+  lastMenuCount = 0;
+  lastMenuErrors = [];
   await chrome.contextMenus.removeAll().catch(() => {});
 
   if (!cfg.ui.showContextMenu) {
+    await appendLogDirect({
+      level: "info",
+      source: "system",
+      message: "右键菜单已关闭（showContextMenu=false），未创建菜单项",
+      detail: { buildTag: __BUILD_TAG__ },
+    });
     return;
   }
 
@@ -123,50 +150,84 @@ async function rebuildContextMenusInternal(settings?: ExtensionSettings): Promis
     .sort((a, b) => (a.sortIndex ?? 0) - (b.sortIndex ?? 0));
 
   if (enabledDownloaders.length === 0) {
+    await appendLogDirect({
+      level: "warn",
+      source: "system",
+      message: "未找到已启用的 QB 下载器，右键菜单为空",
+      detail: { buildTag: __BUILD_TAG__, totalDownloaders: cfg.downloaders.length },
+    });
     return;
   }
 
-  await createMenuItem({
-    id: ROOT_MENU_ID,
-    title: "推送到 QB 下载器",
-    contexts: ["link"],
-  });
+  let created = 0;
+  if (
+    await createMenuItem({
+      id: ROOT_MENU_ID,
+      title: "推送到 QB 下载器",
+      contexts: ["link"],
+    })
+  ) {
+    created++;
+  }
 
   for (const downloader of enabledDownloaders) {
     const dlMenuId = encodeDownloaderMenuId(downloader.id);
     const dirs = downloader.directories ?? [];
     const defaultTag = downloader.defaultTag?.trim();
 
-    await createMenuItem({
-      id: dlMenuId,
-      parentId: ROOT_MENU_ID,
-      title:
-        dirs.length === 0 && defaultTag
-          ? `${downloader.name} (${downloader.address})  [标签: ${defaultTag}]`
-          : `${downloader.name} (${downloader.address})`,
-      contexts: ["link"],
-    });
+    if (
+      await createMenuItem({
+        id: dlMenuId,
+        parentId: ROOT_MENU_ID,
+        title:
+          dirs.length === 0 && defaultTag
+            ? `${downloader.name} (${downloader.address})  [标签: ${defaultTag}]`
+            : `${downloader.name} (${downloader.address})`,
+        contexts: ["link"],
+      })
+    ) {
+      created++;
+    }
 
     if (dirs.length === 0) {
       continue;
     }
 
-    await createMenuItem({
-      id: encodeDefaultDirMenuId(downloader.id),
-      parentId: dlMenuId,
-      title: defaultTag ? `→ 默认目录  [标签: ${defaultTag}]` : "→ 默认目录（不指定路径与标签）",
-      contexts: ["link"],
-    });
+    if (
+      await createMenuItem({
+        id: encodeDefaultDirMenuId(downloader.id),
+        parentId: dlMenuId,
+        title: defaultTag ? `→ 默认目录  [标签: ${defaultTag}]` : "→ 默认目录（不指定路径与标签）",
+        contexts: ["link"],
+      })
+    ) {
+      created++;
+    }
 
     for (const dir of dirs) {
-      await createMenuItem({
-        id: encodeDirMenuId(downloader.id, dir.id),
-        parentId: dlMenuId,
-        title: `→ ${formatDirectoryMenuTitle(downloader, dir)}`,
-        contexts: ["link"],
-      });
+      if (
+        await createMenuItem({
+          id: encodeDirMenuId(downloader.id, dir.id),
+          parentId: dlMenuId,
+          title: `→ ${formatDirectoryMenuTitle(downloader, dir)}`,
+          contexts: ["link"],
+        })
+      ) {
+        created++;
+      }
     }
   }
+
+  lastMenuCount = created;
+  await appendLogDirect({
+    level: lastMenuErrors.length > 0 ? "warn" : "info",
+    source: "system",
+    message: `右键菜单重建完成：${enabledDownloaders.length} 个 QB，共 ${created} 项`,
+    detail: {
+      buildTag: __BUILD_TAG__,
+      errors: lastMenuErrors.length > 0 ? lastMenuErrors.slice(0, 10) : undefined,
+    },
+  });
 }
 
 function scheduleRebuildContextMenus(settings?: ExtensionSettings): Promise<void> {
@@ -175,6 +236,23 @@ function scheduleRebuildContextMenus(settings?: ExtensionSettings): Promise<void
     .then(() => rebuildContextMenusInternal(settings))
     .catch((err) => console.error("[PT-QB] Rebuild context menus failed:", err));
   return menuRebuildQueue;
+}
+
+function sendPageToast(
+  tabId: number | undefined,
+  text: string,
+  toastType: "success" | "error" | "warning" | "info" = "info",
+) {
+  if (typeof tabId !== "number") return;
+  chrome.tabs
+    .sendMessage(tabId, {
+      __ptqbToast__: true,
+      text,
+      type: toastType,
+    })
+    .catch((err) => {
+      console.warn("[PT-QB] Page toast unavailable (tab may need refresh):", err instanceof Error ? err.message : err);
+    });
 }
 
 function notify(
@@ -189,20 +267,28 @@ function notify(
     title,
     message,
   });
-  if (typeof tabId === "number") {
-    chrome.tabs
-      .sendMessage(tabId, {
-        __ptqbToast__: true,
-        text: `${title.replace(/^PT-QB 助手\s*·\s*/, "")}：${message}`,
-        type: toastType,
-      })
-      .catch(() => {});
-  }
+  sendPageToast(tabId, `${title.replace(/^PT-QB 助手\s*·\s*/, "")}：${message}`, toastType);
 }
 
 chrome.contextMenus.onClicked.addListener(async (info, tab) => {
   const menuId = String(info.menuItemId ?? "");
   const parsed = parseMenuId(menuId);
+
+  await appendLogDirect({
+    level: parsed ? "info" : "warn",
+    source: "contextMenu",
+    message: parsed ? `收到右键菜单点击 (${menuId})` : `右键菜单 ID 未匹配，忽略 (${menuId})`,
+    detail: {
+      menuId,
+      parentMenuItemId: info.parentMenuItemId,
+      linkUrl: info.linkUrl,
+      pageUrl: info.pageUrl,
+      tabUrl: tab?.url,
+      tabId: tab?.id,
+      parsed,
+    },
+  });
+
   if (!parsed) {
     return;
   }
@@ -237,11 +323,14 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
   const pageUrl = tab?.url || info.pageUrl;
   const siteMatch = matchLinkToSite(info.linkUrl, pageUrl, settings) ?? undefined;
   const effectiveTag = resolveEffectiveTag(downloader, directory);
+  const dirLabel = directory ? directory.name || directory.path || directory.category || "默认目录" : "默认目录";
+
+  sendPageToast(tab?.id, `正在推送至 ${downloader.name} (${dirLabel})...`, "info");
 
   await appendLogDirect({
     level: "info",
     source: "contextMenu",
-    message: `触发右键推送 → ${downloader.name}`,
+    message: `触发右键推送 → ${downloader.name} (${dirLabel})`,
     detail: {
       menuId,
       linkUrl: info.linkUrl,
@@ -255,6 +344,7 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
   try {
     const result = await forwardToOffscreen("pushTorrent", {
       torrent: {
+        id: extractIdFromLink(info.linkUrl),
         link: info.linkUrl,
         url: pageUrl,
         title: tab?.title,
@@ -272,7 +362,6 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
     });
 
     if (result.success) {
-      const dirLabel = directory ? directory.name || directory.path || directory.category || "默认目录" : "默认目录";
       const targetDesc = `${downloader.name} → ${dirLabel}${effectiveTag ? ` [标签: ${effectiveTag}]` : ""}`;
       await appendLogDirect({
         level: "info",
@@ -344,8 +433,7 @@ registerMessageHandlers("background", {
   },
 
   appendLog: async (entry) => {
-    const prev = await loadLogs();
-    await chrome.storage.local.set({ [LOGS_STORAGE_KEY]: [entry, ...prev].slice(0, 60) });
+    await writeLogEntrySerialized(entry);
   },
 
   getLogs: async () => {
@@ -354,6 +442,31 @@ registerMessageHandlers("background", {
 
   clearLogs: async () => {
     await clearLogs();
+  },
+
+  getDiagnostics: async (): Promise<DiagnosticsInfo> => {
+    const settings = await loadSettings();
+    const offscreenUrl = chrome.runtime.getURL(OFFSCREEN_PATH);
+    let hasOffscreen = false;
+    try {
+      const contexts = await chrome.runtime.getContexts({
+        contextTypes: [chrome.runtime.ContextType.OFFSCREEN_DOCUMENT],
+        documentUrls: [offscreenUrl],
+      });
+      hasOffscreen = contexts.length > 0;
+    } catch {
+      hasOffscreen = false;
+    }
+    return {
+      buildTag: __BUILD_TAG__,
+      version: __EXT_VERSION__,
+      downloaderCount: settings.downloaders.length,
+      enabledDownloaderCount: settings.downloaders.filter((d) => d.enabled).length,
+      showContextMenu: settings.ui.showContextMenu,
+      lastMenuCount,
+      lastMenuErrors: [...lastMenuErrors],
+      hasOffscreen,
+    };
   },
 
   matchSite: async ({ url }) => {
@@ -402,8 +515,56 @@ registerMessageHandlers("background", {
     await scheduleRebuildContextMenus();
   },
 
-  pushTorrent: async (payload) => await forwardToOffscreen("pushTorrent", payload),
-  pushTorrentsBatch: async (payload) => await forwardToOffscreen("pushTorrentsBatch", payload),
+  pushTorrent: async (payload) => {
+    await appendLogDirect({
+      level: "info",
+      source: "pushModal",
+      message: `收到单种推送请求 (${payload.siteMatch?.siteId ?? "unknown"})`,
+      detail: {
+        downloaderId: payload.downloaderId,
+        link: payload.torrent.link,
+        url: payload.torrent.url,
+        id: payload.torrent.id,
+        savePath: payload.options?.savePath,
+        tag: payload.options?.tag,
+      },
+    });
+    const res = await forwardToOffscreen("pushTorrent", payload);
+    await appendLogDirect({
+      level: res.success ? "info" : "error",
+      source: "pushModal",
+      message: res.success
+        ? `单种推送完成 → ${res.downloaderName || payload.downloaderId}`
+        : `单种推送失败：${res.message || "未知错误"}`,
+      detail: { link: payload.torrent.link, needSiteConfig: res.needSiteConfig },
+    });
+    return res;
+  },
+
+  pushTorrentsBatch: async (payload) => {
+    const first = payload.items[0];
+    await appendLogDirect({
+      level: "info",
+      source: "advancedList",
+      message: `收到批量推送请求：共 ${payload.items.length} 个种子 (${first?.siteMatch?.siteId ?? "unknown"})`,
+      detail: {
+        count: payload.items.length,
+        downloaderId: first?.downloaderId,
+        firstLink: first?.torrent.link,
+        firstUrl: first?.torrent.url,
+        savePath: first?.options?.savePath,
+        tag: first?.options?.tag,
+      },
+    });
+    const res = await forwardToOffscreen("pushTorrentsBatch", payload);
+    await appendLogDirect({
+      level: res.failedCount === 0 ? "info" : res.successCount > 0 ? "warn" : "error",
+      source: "advancedList",
+      message: `批量推送完成：成功 ${res.successCount}/${res.total}，失败 ${res.failedCount}`,
+      detail: res.errors.length > 0 ? { errors: res.errors } : undefined,
+    });
+    return res;
+  },
   getTorrentDownloadLink: async (payload) => await forwardToOffscreen("getTorrentDownloadLink", payload),
   testQBConnection: async (payload) => await forwardToOffscreen("testQBConnection", payload),
   fetchQBExistingTags: async (payload) => await forwardToOffscreen("fetchQBExistingTags", payload),

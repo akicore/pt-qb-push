@@ -19,9 +19,14 @@ const sharedAlias = [
   { find: "@ptd", replacement: path.join(ROOT, "src/packages") },
 ];
 
+const now = new Date();
+const pad2 = (n) => String(n).padStart(2, "0");
+const buildTag = `${pad2(now.getMonth() + 1)}${pad2(now.getDate())}-${pad2(now.getHours())}${pad2(now.getMinutes())}`;
+
 const sharedDefine = {
   __BROWSER__: JSON.stringify("chrome"),
   __EXT_VERSION__: JSON.stringify(pkg.version),
+  __BUILD_TAG__: JSON.stringify(buildTag),
   __RESOURCE_SITE_ICONS__: JSON.stringify([]),
 };
 

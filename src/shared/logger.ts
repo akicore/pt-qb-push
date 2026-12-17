@@ -11,10 +11,38 @@ export interface LogEntry {
 }
 
 export const LOGS_STORAGE_KEY = "pt_qb_push_logs";
-const MAX_LOGS = 60;
+const MAX_LOGS = 80;
+
+let localLogWriteQueue: Promise<void> = Promise.resolve();
 
 function hasDirectChromeStorage(): boolean {
   return typeof chrome !== "undefined" && Boolean(chrome.storage?.local);
+}
+
+export function subscribeLogs(listener: (logs: LogEntry[]) => void): () => void {
+  if (typeof chrome === "undefined" || !chrome.storage?.onChanged) {
+    return () => {};
+  }
+  const handler = (changes: Record<string, chrome.storage.StorageChange>, areaName: string) => {
+    if (areaName === "local" && changes[LOGS_STORAGE_KEY]) {
+      const val = changes[LOGS_STORAGE_KEY].newValue;
+      listener(Array.isArray(val) ? (val as LogEntry[]) : []);
+    }
+  };
+  chrome.storage.onChanged.addListener(handler);
+  return () => chrome.storage.onChanged.removeListener(handler);
+}
+
+export function writeLogEntrySerialized(entry: LogEntry): Promise<void> {
+  localLogWriteQueue = localLogWriteQueue
+    .catch(() => {})
+    .then(async () => {
+      const res = await chrome.storage.local.get(LOGS_STORAGE_KEY);
+      const prev = Array.isArray(res?.[LOGS_STORAGE_KEY]) ? (res[LOGS_STORAGE_KEY] as LogEntry[]) : [];
+      const next = [entry, ...prev].slice(0, MAX_LOGS);
+      await chrome.storage.local.set({ [LOGS_STORAGE_KEY]: next });
+    });
+  return localLogWriteQueue;
 }
 
 /**
@@ -93,9 +121,7 @@ export async function appendLogDirect(entry: Omit<LogEntry, "id" | "time">): Pro
 
   try {
     if (hasDirectChromeStorage()) {
-      const prev = await loadLogs();
-      const next = [fullEntry, ...prev].slice(0, MAX_LOGS);
-      await chrome.storage.local.set({ [LOGS_STORAGE_KEY]: next });
+      await writeLogEntrySerialized(fullEntry);
     } else if (typeof chrome !== "undefined" && chrome.runtime?.sendMessage) {
       await chrome.runtime.sendMessage({
         __ptqb__: true,
@@ -104,8 +130,8 @@ export async function appendLogDirect(entry: Omit<LogEntry, "id" | "time">): Pro
         data: fullEntry,
       });
     }
-  } catch {
-    // 日志写入失败不应影响主流程
+  } catch (err) {
+    console.warn("[PT-QB] Failed to persist log entry:", err);
   }
 }
 

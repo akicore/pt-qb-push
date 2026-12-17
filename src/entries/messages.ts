@@ -9,6 +9,17 @@ import type {
   TestQBResult,
 } from "~/shared/types.ts";
 
+export interface DiagnosticsInfo {
+  buildTag: string;
+  version: string;
+  downloaderCount: number;
+  enabledDownloaderCount: number;
+  showContextMenu: boolean;
+  lastMenuCount: number | null;
+  lastMenuErrors: string[];
+  hasOffscreen: boolean;
+}
+
 export interface MessageProtocol {
   // Background handlers
   getSettings: { req: undefined; res: ExtensionSettings };
@@ -16,6 +27,7 @@ export interface MessageProtocol {
   appendLog: { req: LogEntry; res: void };
   getLogs: { req: undefined; res: LogEntry[] };
   clearLogs: { req: undefined; res: void };
+  getDiagnostics: { req: undefined; res: DiagnosticsInfo };
   matchSite: { req: { url: string }; res: MatchedSiteInfo | null };
   openOptionsPage: { req: { tab?: string; siteId?: string } | undefined; res: void };
   updateDNRSessionRule: { req: { rule: chrome.declarativeNetRequest.Rule }; res: void };

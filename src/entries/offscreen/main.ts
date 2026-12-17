@@ -7,6 +7,7 @@ import { siteMetadataIndex } from "virtual:site-metadata-index";
 import { registerMessageHandlers } from "@/messages.ts";
 import { QBTokenClient } from "~/packages/qb/client.ts";
 import {
+  extractDownloadLinkFromDetailHtml,
   extractLetdownUrl,
   hasSignedDownloadParam,
   inferDetailPageUrl,
@@ -189,10 +190,21 @@ async function fetchTorrentWithAutoRecovery(
     try {
       return await getRemoteTorrentFile(cfg);
     } catch (err) {
-      // 恢复路径 1：如果返回了 NexusPHP 下载确认页（包含 letdown=1），自动带 letdown=1 重试
-      if (err instanceof TorrentFetchError && err.bodySnippet && cfg.url) {
-        const confirmUrl = extractLetdownUrl(err.bodySnippet, err.finalUrl || cfg.url);
+      // 恢复路径 1：如果返回了 NexusPHP 下载提示/确认页（如 downloadnotice.php?torrentid=xxx&type=firsttime 或含 letdown=1）
+      // 自动追加 letdown=1 重试。
+      if (err instanceof TorrentFetchError && cfg.url) {
+        const confirmUrl = extractLetdownUrl(err.bodySnippet || "", err.finalUrl || cfg.url, cfg.url);
         if (confirmUrl && confirmUrl !== cfg.url) {
+          await appendLogDirect({
+            level: "info",
+            source: "offscreen",
+            message: "命中 NexusPHP 下载提示页，自动追加 letdown=1 重试",
+            detail: {
+              originalUrl: cfg.url,
+              finalUrl: err.finalUrl,
+              retryUrl: confirmUrl,
+            },
+          });
           return await getRemoteTorrentFile({
             ...cfg,
             url: confirmUrl,
@@ -236,16 +248,16 @@ async function fetchTorrentWithAutoRecovery(
       (isAxiosError(firstErr) && (firstErr.response?.status === 403 || firstErr.response?.status === 400 || firstErr.response?.status === 404));
 
     // 恢复路径 2：针对列表页右键拿到的裸 download.php?id=xxx（缺少 downhash / passkey / sign）
-    // 自动拉取该种子的详情页（如 details.php?id=xxx），走与详情页悬浮球相同的选择器提取签名下载链接后重试。
+    // 真正请求该种子的详情页（绕过 NexusPHP.getTorrentDownloadLink 的裸链接捷径），
+    // 从详情页真实 HTML 提取带 downhash / passkey 的签名下载链接后重试。
     if (
       isRecoverableSiteError &&
       siteInstance &&
       siteMatch &&
       requestConfig.url &&
-      siteInstance.metadata.detail?.selectors?.link &&
       !hasSignedDownloadParam(requestConfig.url)
     ) {
-      const detailPatterns = (siteInstance.metadata.detail.urlPattern ?? []) as (string | RegExp)[];
+      const detailPatterns = (siteInstance.metadata.detail?.urlPattern ?? []) as (string | RegExp)[];
       const detailUrl = inferDetailPageUrl(
         requestConfig.url,
         detailPatterns,
@@ -258,25 +270,34 @@ async function fetchTorrentWithAutoRecovery(
           await appendLogDirect({
             level: "info",
             source: "offscreen",
-            message: "触发详情页签名链接回退",
+            message: "触发详情页真实拉取以提取签名下载链接",
             detail: { siteId: siteMatch.siteId, detailUrl },
           });
 
-          let recoveredLink = await siteInstance.getTorrentDownloadLink({
-            site: siteMatch.siteId,
-            url: detailUrl,
-            id: torrent.id,
-          } as ITorrent);
+          const rawSelector = siteInstance.metadata.detail?.selectors?.link?.selector;
+          const selectorList = Array.isArray(rawSelector) ? rawSelector : rawSelector ? [rawSelector] : [];
+          const linkAttr = siteInstance.metadata.detail?.selectors?.link?.attr || "href";
 
-          if (recoveredLink && !/^https?:|^magnet:/i.test(recoveredLink)) {
-            recoveredLink = new URL(recoveredLink, detailUrl).toString();
-          }
+          const detailResp = await siteInstance.request<string>({
+            url: detailUrl,
+            method: "GET",
+            responseType: "text",
+            timeout: 20_000,
+          });
+          const detailHtml = typeof detailResp.data === "string" ? detailResp.data : "";
+          const recoveredLink = extractDownloadLinkFromDetailHtml(detailHtml, detailUrl, selectorList, linkAttr);
 
           await appendLogDirect({
-            level: "info",
+            level: recoveredLink ? "info" : "warn",
             source: "offscreen",
-            message: recoveredLink ? "详情页提取到下载链接，准备重试" : "详情页未提取到下载链接",
-            detail: { detailUrl, recoveredLink, sameAsBefore: recoveredLink === requestConfig.url },
+            message: recoveredLink ? "从详情页 HTML 提取到下载链接，准备重试" : "详情页 HTML 中未找到下载链接",
+            detail: {
+              detailUrl,
+              htmlLength: detailHtml.length,
+              recoveredLink,
+              hasSignedParam: recoveredLink ? hasSignedDownloadParam(recoveredLink) : false,
+              sameAsBefore: recoveredLink === requestConfig.url,
+            },
           });
 
           if (recoveredLink && recoveredLink !== requestConfig.url) {
