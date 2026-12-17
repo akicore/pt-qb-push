@@ -1,4 +1,5 @@
 import { registerMessageHandlers, sendRuntimeMessage, type MessageProtocol } from "@/messages.ts";
+import { appendLogDirect, clearLogs, loadLogs, LOGS_STORAGE_KEY } from "~/shared/logger.ts";
 import { resolveEffectiveTag } from "~/shared/qbHelper.ts";
 import { loadSettings, saveSettings, subscribeSettings } from "~/shared/storage.ts";
 import type { ExtensionSettings, QBDirectory, QBDownloader } from "~/shared/types.ts";
@@ -37,7 +38,22 @@ async function forwardToOffscreen<
   K extends "pushTorrent" | "pushTorrentsBatch" | "getTorrentDownloadLink" | "testQBConnection" | "fetchQBExistingTags",
 >(type: K, data: MessageProtocol[K]["req"]): Promise<MessageProtocol[K]["res"]> {
   await ensureOffscreenDocument();
-  return await sendRuntimeMessage(type, data, "offscreen");
+  let lastErr: unknown;
+  for (let attempt = 0; attempt < 4; attempt++) {
+    try {
+      return await sendRuntimeMessage(type, data, "offscreen");
+    } catch (err) {
+      lastErr = err;
+      const msg = err instanceof Error ? err.message : String(err);
+      if (/Receiving end does not exist|Could not establish connection/i.test(msg) && attempt < 3) {
+        await new Promise((r) => setTimeout(r, 150));
+        await ensureOffscreenDocument();
+        continue;
+      }
+      throw err;
+    }
+  }
+  throw lastErr;
 }
 
 // -----------------------------------------------------------------------------
@@ -161,40 +177,86 @@ function scheduleRebuildContextMenus(settings?: ExtensionSettings): Promise<void
   return menuRebuildQueue;
 }
 
-function notify(title: string, message: string) {
+function notify(
+  title: string,
+  message: string,
+  tabId?: number,
+  toastType: "success" | "error" | "warning" | "info" = "info",
+) {
   chrome.notifications.create({
     type: "basic",
     iconUrl: chrome.runtime.getURL("icons/128.png"),
     title,
     message,
   });
+  if (typeof tabId === "number") {
+    chrome.tabs
+      .sendMessage(tabId, {
+        __ptqbToast__: true,
+        text: `${title.replace(/^PT-QB 助手\s*·\s*/, "")}：${message}`,
+        type: toastType,
+      })
+      .catch(() => {});
+  }
 }
 
 chrome.contextMenus.onClicked.addListener(async (info, tab) => {
-  const parsed = parseMenuId(String(info.menuItemId ?? ""));
-  if (!parsed || !info.linkUrl) {
+  const menuId = String(info.menuItemId ?? "");
+  const parsed = parseMenuId(menuId);
+  if (!parsed) {
+    return;
+  }
+
+  if (!info.linkUrl) {
+    await appendLogDirect({
+      level: "warn",
+      source: "contextMenu",
+      message: "右键点击未获取到 linkUrl",
+      detail: { menuId, pageUrl: info.pageUrl, tabUrl: tab?.url },
+    });
+    notify("PT-QB 助手 · 推送失败", "右键目标不是有效链接（无 linkUrl）", tab?.id, "error");
     return;
   }
 
   const settings = await loadSettings();
   const downloader = settings.downloaders.find((d) => d.id === parsed.downloaderId && d.enabled);
   if (!downloader) {
-    notify("PT-QB 助手 · 推送失败", "所选 QB 下载器已停用或不存在");
+    await appendLogDirect({
+      level: "error",
+      source: "contextMenu",
+      message: "右键所选 QB 下载器已停用或不存在",
+      detail: { menuId, parsed },
+    });
+    notify("PT-QB 助手 · 推送失败", "所选 QB 下载器已停用或不存在", tab?.id, "error");
     return;
   }
 
   const directory = parsed.directoryId
     ? downloader.directories.find((dir) => dir.id === parsed.directoryId)
     : undefined;
-  const siteMatch = matchLinkToSite(info.linkUrl, tab?.url, settings) ?? undefined;
-
+  const pageUrl = tab?.url || info.pageUrl;
+  const siteMatch = matchLinkToSite(info.linkUrl, pageUrl, settings) ?? undefined;
   const effectiveTag = resolveEffectiveTag(downloader, directory);
+
+  await appendLogDirect({
+    level: "info",
+    source: "contextMenu",
+    message: `触发右键推送 → ${downloader.name}`,
+    detail: {
+      menuId,
+      linkUrl: info.linkUrl,
+      pageUrl,
+      siteMatch,
+      directory: directory ? { name: directory.name, path: directory.path, tag: directory.tag, category: directory.category } : "default",
+      effectiveTag,
+    },
+  });
 
   try {
     const result = await forwardToOffscreen("pushTorrent", {
       torrent: {
         link: info.linkUrl,
-        url: tab?.url,
+        url: pageUrl,
         title: tab?.title,
         site: siteMatch?.siteId,
       },
@@ -212,17 +274,41 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
     if (result.success) {
       const dirLabel = directory ? directory.name || directory.path || directory.category || "默认目录" : "默认目录";
       const targetDesc = `${downloader.name} → ${dirLabel}${effectiveTag ? ` [标签: ${effectiveTag}]` : ""}`;
-      notify("PT-QB 助手 · 推送成功", targetDesc);
+      await appendLogDirect({
+        level: "info",
+        source: "contextMenu",
+        message: `右键推送成功：${targetDesc}`,
+        detail: { linkUrl: info.linkUrl },
+      });
+      notify("PT-QB 助手 · 推送成功", targetDesc, tab?.id, "success");
     } else if (result.needSiteConfig) {
-      notify(
-        "PT-QB 助手 · 需要站点配置",
-        `${result.needSiteConfig.siteName} 需要先填写 API Token / Passkey，请在插件配置「站点补充」中填写。`,
-      );
+      const msg = `${result.needSiteConfig.siteName} 需要先填写 API Token / Passkey，请在插件配置「站点补充」中填写。`;
+      await appendLogDirect({
+        level: "warn",
+        source: "contextMenu",
+        message: `右键推送缺少站点配置：${msg}`,
+        detail: { linkUrl: info.linkUrl, needSiteConfig: result.needSiteConfig },
+      });
+      notify("PT-QB 助手 · 需要站点配置", msg, tab?.id, "warning");
     } else {
-      notify("PT-QB 助手 · 推送失败", result.message || `推送至 ${downloader.name} 失败`);
+      const errMsg = result.message || `推送至 ${downloader.name} 失败`;
+      await appendLogDirect({
+        level: "error",
+        source: "contextMenu",
+        message: `右键推送失败：${errMsg}`,
+        detail: { linkUrl: info.linkUrl, pageUrl, siteId: siteMatch?.siteId },
+      });
+      notify("PT-QB 助手 · 推送失败", errMsg, tab?.id, "error");
     }
   } catch (err) {
-    notify("PT-QB 助手 · 推送失败", err instanceof Error ? err.message : String(err));
+    const errMsg = err instanceof Error ? err.message : String(err);
+    await appendLogDirect({
+      level: "error",
+      source: "contextMenu",
+      message: `右键推送异常：${errMsg}`,
+      detail: { linkUrl: info.linkUrl, pageUrl, siteId: siteMatch?.siteId },
+    });
+    notify("PT-QB 助手 · 推送失败", errMsg, tab?.id, "error");
   }
 });
 
@@ -255,6 +341,19 @@ registerMessageHandlers("background", {
 
   setSettings: async ({ settings }) => {
     await saveSettings(settings);
+  },
+
+  appendLog: async (entry) => {
+    const prev = await loadLogs();
+    await chrome.storage.local.set({ [LOGS_STORAGE_KEY]: [entry, ...prev].slice(0, 60) });
+  },
+
+  getLogs: async () => {
+    return await loadLogs();
+  },
+
+  clearLogs: async () => {
+    await clearLogs();
   },
 
   matchSite: async ({ url }) => {

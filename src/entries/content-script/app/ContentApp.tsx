@@ -125,6 +125,17 @@ export const ContentApp: React.FC<ContentAppProps> = ({ siteMatch, routeVersion 
     return () => window.removeEventListener("resize", onResize);
   }, []);
 
+  // 接收后台右键推送的结果提示，即使系统通知被静音也能在页面右下角看到明确反馈
+  useEffect(() => {
+    const onMsg = (msg: any) => {
+      if (msg && typeof msg === "object" && msg.__ptqbToast__ === true && typeof msg.text === "string") {
+        notify(msg.text, msg.type || "info");
+      }
+    };
+    chrome.runtime.onMessage.addListener(onMsg);
+    return () => chrome.runtime.onMessage.removeListener(onMsg);
+  }, [notify]);
+
   // Capture page link dragstart so dragging any torrent link onto FAB preserves title & URL
   useEffect(() => {
     const onDragStart = (e: DragEvent) => {

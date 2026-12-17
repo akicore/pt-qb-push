@@ -5,6 +5,7 @@ import {
   hasSignedDownloadParam,
   inferDetailPageUrl,
 } from "../src/packages/qb/downloadRecovery.ts";
+import { maskSensitiveUrl, sanitizeDetail } from "../src/shared/logger.ts";
 
 describe("downloadRecovery helpers", () => {
   it("extracts HTML title for diagnostics", () => {
@@ -53,5 +54,17 @@ describe("downloadRecovery helpers", () => {
         "https://hhanclub.net/details.php?id=98765&hit=1",
       ),
     ).toBe("https://hhanclub.net/details.php?id=98765&hit=1");
+  });
+
+  it("masks sensitive URL query params and token fields for safe log sharing", () => {
+    const masked = maskSensitiveUrl("https://hhanclub.net/download.php?id=123&passkey=abcdef1234567890&downhash=1234567890xyz");
+    expect(masked).toContain("id=123");
+    expect(masked).not.toContain("abcdef1234567890");
+    expect(masked).not.toContain("1234567890xyz");
+    expect(masked).toContain("passkey=abcd***890(len=16)");
+
+    const detail = sanitizeDetail({ token: "qbt_secret_value", linkUrl: "https://a.test/d?passkey=1234567890" }) as any;
+    expect(detail.token).toBe("***(len=16)");
+    expect(detail.linkUrl).not.toContain("1234567890");
   });
 });

@@ -1,13 +1,14 @@
 import React, { useCallback, useEffect, useState } from "react";
-import { ExternalLink, Globe, Server, Sliders } from "lucide-react";
+import { ExternalLink, Globe, ScrollText, Server, Sliders } from "lucide-react";
 import { sendRuntimeMessage } from "@/messages.ts";
 import { loadSettings, saveSettings, subscribeSettings } from "~/shared/storage.ts";
 import type { ExtensionSettings } from "~/shared/types.ts";
 import { DownloadersTab } from "./components/DownloadersTab.tsx";
 import { SitesTab } from "./components/SitesTab.tsx";
 import { GeneralTab } from "./components/GeneralTab.tsx";
+import { LogsTab } from "./components/LogsTab.tsx";
 
-type ActiveTab = "downloaders" | "sites" | "general";
+type ActiveTab = "downloaders" | "sites" | "logs" | "general";
 
 interface ConfigAppProps {
   mode: "popup" | "options";
@@ -25,7 +26,7 @@ export const ConfigApp: React.FC<ConfigAppProps> = ({ mode }) => {
   const [activeTab, setActiveTab] = useState<ActiveTab>(() => {
     const params = new URLSearchParams(window.location.search);
     const tab = params.get("tab");
-    if (tab === "sites" || tab === "general" || tab === "downloaders") return tab;
+    if (tab === "sites" || tab === "general" || tab === "downloaders" || tab === "logs") return tab;
     return "downloaders";
   });
   const [highlightSiteId] = useState<string | undefined>(() => {
@@ -109,6 +110,7 @@ export const ConfigApp: React.FC<ConfigAppProps> = ({ mode }) => {
           {[
             { id: "downloaders" as const, label: `QB 下载器 (${settings.downloaders.length})`, icon: Server },
             { id: "sites" as const, label: "站点补充", icon: Globe },
+            { id: "logs" as const, label: "诊断日志", icon: ScrollText },
             { id: "general" as const, label: "偏好与备份", icon: Sliders },
           ].map(({ id, label, icon: Icon }) => {
             const active = activeTab === id;
@@ -161,6 +163,8 @@ export const ConfigApp: React.FC<ConfigAppProps> = ({ mode }) => {
               onToast={showToast}
             />
           )}
+
+          {activeTab === "logs" && <LogsTab onToast={showToast} />}
 
           {activeTab === "general" && (
             <GeneralTab

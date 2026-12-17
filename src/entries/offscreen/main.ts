@@ -12,6 +12,7 @@ import {
   inferDetailPageUrl,
 } from "~/packages/qb/downloadRecovery.ts";
 import { getRemoteTorrentFile, TorrentFetchError, type ParsedTorrentFile } from "~/packages/qb/torrentFile.ts";
+import { appendLogDirect } from "~/shared/logger.ts";
 import { resolveEffectiveTag } from "~/shared/qbHelper.ts";
 import { loadSettings } from "~/shared/storage.ts";
 import type {
@@ -112,6 +113,12 @@ async function resolveDownloadRequestConfig(
             : new RegExp(pattern, "i").test(normalizedTorrent.link!),
         )
       ) {
+        await appendLogDirect({
+          level: "info",
+          source: "offscreen",
+          message: "识别到详情页链接，准备从详情页提取真实下载地址",
+          detail: { siteId: siteMatch.siteId, detailUrl: normalizedTorrent.link },
+        });
         normalizedTorrent.url = normalizedTorrent.link;
         delete normalizedTorrent.link;
       }
@@ -121,6 +128,17 @@ async function resolveDownloadRequestConfig(
       if (requestConfig.url && !/^https?:|^magnet:/i.test(requestConfig.url)) {
         requestConfig.url = new URL(requestConfig.url, requestConfig.baseURL || siteMatch.matchedOrigin).toString();
       }
+      await appendLogDirect({
+        level: "info",
+        source: "offscreen",
+        message: "站点下载请求构造完成",
+        detail: {
+          siteId: siteMatch.siteId,
+          inputLink: torrent.link,
+          resolvedUrl: requestConfig.url,
+          method: requestConfig.method,
+        },
+      });
     } catch (err) {
       if (err instanceof NoUserInputError) {
         return {
@@ -192,6 +210,27 @@ async function fetchTorrentWithAutoRecovery(
   try {
     return await tryFetchWithLetdown(requestConfig);
   } catch (firstErr) {
+    await appendLogDirect({
+      level: "warn",
+      source: "offscreen",
+      message: `首次拉取 .torrent 失败：${firstErr instanceof Error ? firstErr.message : String(firstErr)}`,
+      detail:
+        firstErr instanceof TorrentFetchError
+          ? {
+              url: requestConfig.url,
+              status: firstErr.status,
+              contentType: firstErr.contentType,
+              finalUrl: firstErr.finalUrl,
+              htmlTitle: firstErr.htmlTitle,
+              bodyPreview: firstErr.bodySnippet?.slice(0, 240),
+            }
+          : {
+              url: requestConfig.url,
+              status: isAxiosError(firstErr) ? firstErr.response?.status : undefined,
+              code: isAxiosError(firstErr) ? firstErr.code : undefined,
+            },
+    });
+
     const isRecoverableSiteError =
       firstErr instanceof TorrentFetchError ||
       (isAxiosError(firstErr) && (firstErr.response?.status === 403 || firstErr.response?.status === 400 || firstErr.response?.status === 404));
@@ -216,6 +255,13 @@ async function fetchTorrentWithAutoRecovery(
 
       if (detailUrl) {
         try {
+          await appendLogDirect({
+            level: "info",
+            source: "offscreen",
+            message: "触发详情页签名链接回退",
+            detail: { siteId: siteMatch.siteId, detailUrl },
+          });
+
           let recoveredLink = await siteInstance.getTorrentDownloadLink({
             site: siteMatch.siteId,
             url: detailUrl,
@@ -225,6 +271,13 @@ async function fetchTorrentWithAutoRecovery(
           if (recoveredLink && !/^https?:|^magnet:/i.test(recoveredLink)) {
             recoveredLink = new URL(recoveredLink, detailUrl).toString();
           }
+
+          await appendLogDirect({
+            level: "info",
+            source: "offscreen",
+            message: recoveredLink ? "详情页提取到下载链接，准备重试" : "详情页未提取到下载链接",
+            detail: { detailUrl, recoveredLink, sameAsBefore: recoveredLink === requestConfig.url },
+          });
 
           if (recoveredLink && recoveredLink !== requestConfig.url) {
             return await tryFetchWithLetdown({
@@ -237,7 +290,12 @@ async function fetchTorrentWithAutoRecovery(
             });
           }
         } catch (recoveryErr) {
-          console.warn("[PT-QB] Detail-page signed-link recovery failed:", recoveryErr);
+          await appendLogDirect({
+            level: "warn",
+            source: "offscreen",
+            message: `详情页回退失败：${recoveryErr instanceof Error ? recoveryErr.message : String(recoveryErr)}`,
+            detail: { detailUrl },
+          });
         }
       }
     }
@@ -315,6 +373,20 @@ async function handlePushTorrent(payload: PushTorrentPayload): Promise<PushTorre
   }
 
   const addResult = await client.addTorrent(targetUrl, mergedOptions, resolved.requestConfig, torrentFile);
+  await appendLogDirect({
+    level: addResult.success ? "info" : "error",
+    source: "qb",
+    message: addResult.success
+      ? `QB 接收种子成功：${downloader.name} (${torrentFile.name})`
+      : `QB 拒绝种子：${addResult.message || "未知错误"}`,
+    detail: {
+      downloader: downloader.name,
+      filename: torrentFile.name,
+      savePath: mergedOptions.savePath,
+      tag: mergedOptions.tag,
+      category: mergedOptions.category,
+    },
+  });
   return {
     success: addResult.success,
     downloaderName: downloader.name,

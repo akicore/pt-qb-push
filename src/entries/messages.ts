@@ -1,4 +1,5 @@
 import type { ITorrent } from "@ptd/site/types/torrent";
+import type { LogEntry } from "~/shared/logger.ts";
 import type {
   ExtensionSettings,
   MatchedSiteInfo,
@@ -12,6 +13,9 @@ export interface MessageProtocol {
   // Background handlers
   getSettings: { req: undefined; res: ExtensionSettings };
   setSettings: { req: { settings: ExtensionSettings }; res: void };
+  appendLog: { req: LogEntry; res: void };
+  getLogs: { req: undefined; res: LogEntry[] };
+  clearLogs: { req: undefined; res: void };
   matchSite: { req: { url: string }; res: MatchedSiteInfo | null };
   openOptionsPage: { req: { tab?: string; siteId?: string } | undefined; res: void };
   updateDNRSessionRule: { req: { rule: chrome.declarativeNetRequest.Rule }; res: void };
