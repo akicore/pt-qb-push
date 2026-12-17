@@ -27,16 +27,12 @@ const INLINE_STYLES = `
   gap: 3px !important;
   margin: 0 5px 0 0 !important;
   padding: 0 !important;
-  vertical-align: middle !important;
+  vertical-align: -3px !important;
   flex-shrink: 0 !important;
   line-height: 1 !important;
+  text-decoration: none !important;
   user-select: none !important;
   font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif !important;
-}
-
-.ptqb-row-ctl.ptqb-row-ctl--block {
-  align-self: flex-start !important;
-  margin: 0 0 3px 0 !important;
 }
 
 .ptqb-row-chk,
@@ -167,19 +163,7 @@ export class ListRowEnhancer {
     container.className = "ptqb-row-ctl";
     container.setAttribute(INLINE_CONTROL_ATTR, "1");
     container.dataset.ptqbKey = row.key;
-
-    // 检查父容器是否是 flex-column，若是则避免横向拉伸
-    const parentForStyle = row.placement === "before" ? row.anchorEl.parentElement : row.anchorEl;
-    if (parentForStyle && typeof window !== "undefined") {
-      try {
-        const cs = window.getComputedStyle(parentForStyle);
-        if (cs.display.includes("flex") && cs.flexDirection.startsWith("column")) {
-          container.classList.add("ptqb-row-ctl--block");
-        }
-      } catch {
-        // ignore
-      }
-    }
+    container.draggable = false;
 
     const checkBtn = this.doc.createElement("button");
     checkBtn.type = "button";
@@ -198,11 +182,20 @@ export class ListRowEnhancer {
     pushBtn.title = "快捷推送到 QB（点击选择目录直推）";
     pushBtn.innerHTML = SEND_SVG;
 
+    const stopAndPrevent = (e: Event) => {
+      e.preventDefault();
+      e.stopPropagation();
+    };
     const stopOnly = (e: Event) => {
       e.stopPropagation();
     };
 
+    container.addEventListener("click", stopAndPrevent);
+    container.addEventListener("auxclick", stopAndPrevent);
+    container.addEventListener("dragstart", stopAndPrevent);
+
     checkBtn.addEventListener("mousedown", stopOnly);
+    checkBtn.addEventListener("auxclick", stopAndPrevent);
     checkBtn.addEventListener("click", (e) => {
       e.preventDefault();
       e.stopPropagation();
@@ -210,6 +203,7 @@ export class ListRowEnhancer {
     });
 
     pushBtn.addEventListener("mousedown", stopOnly);
+    pushBtn.addEventListener("auxclick", stopAndPrevent);
     pushBtn.addEventListener("click", (e) => {
       e.preventDefault();
       e.stopPropagation();
@@ -223,11 +217,84 @@ export class ListRowEnhancer {
     return { key: row.key, row, container, checkBtn, pushBtn };
   }
 
+  /**
+   * 判断在 anchorEl 之前插兄弟节点是否会被强制换行（例如父级是 flex-column / grid，
+   * 或 anchorEl 自身是 block / flex / grid），若是则改为前置嵌入标题元素内部同行显示，
+   * 避免像憨憨（HHanClub）等现代布局站点里单独多占一行、撑大行距。
+   */
+  private shouldInsertInsideAnchor(anchorEl: HTMLElement): boolean {
+    if (typeof window === "undefined") return false;
+    const tag = anchorEl.tagName.toLowerCase();
+    if (["img", "input", "br", "hr", "svg"].includes(tag)) return false;
+
+    const parent = anchorEl.parentElement;
+    if (!parent) return false;
+
+    try {
+      const parentStyle = window.getComputedStyle(parent);
+      const anchorStyle = window.getComputedStyle(anchorEl);
+
+      const parentIsVerticalStack =
+        (parentStyle.display.includes("flex") && parentStyle.flexDirection.startsWith("column")) ||
+        parentStyle.display.includes("grid");
+
+      const anchorIsBlockLevel =
+        anchorStyle.display === "block" ||
+        anchorStyle.display === "flex" ||
+        anchorStyle.display === "grid" ||
+        anchorStyle.display === "list-item";
+
+      if (!parentIsVerticalStack && !anchorIsBlockLevel) {
+        return false;
+      }
+
+      // 若 anchorEl 自身是垂直 flex/grid，不能直接插到它的顶部，否则仍会占一行
+      const anchorIsVerticalStack =
+        (anchorStyle.display.includes("flex") && anchorStyle.flexDirection.startsWith("column")) ||
+        anchorStyle.display.includes("grid");
+      return !anchorIsVerticalStack;
+    } catch {
+      return false;
+    }
+  }
+
+  private findInlineTextContainer(el: HTMLElement): HTMLElement {
+    if (typeof window === "undefined") return el;
+    let current = el;
+    // 最多向下探测 2 层：如 <a><div class="truncate">Title</div></a> 时直接嵌进内层标题块开头
+    for (let depth = 0; depth < 2; depth++) {
+      const firstChild = current.firstChild;
+      // 只要开头已有非空文本节点，说明直接插在 current 开头就是同行
+      if (firstChild && firstChild.nodeType === Node.TEXT_NODE && (firstChild.textContent || "").trim().length > 0) {
+        return current;
+      }
+      const firstEl = current.firstElementChild as HTMLElement | null;
+      if (!firstEl) return current;
+      try {
+        const cs = window.getComputedStyle(firstEl);
+        const isBlock = cs.display === "block" || (cs.display === "flex" && !cs.flexDirection.startsWith("column"));
+        if (isBlock) {
+          current = firstEl;
+          continue;
+        }
+      } catch {
+        return current;
+      }
+      return current;
+    }
+    return current;
+  }
+
   private insertControl(ctrl: MountedControl): boolean {
     const { anchorEl, placement } = ctrl.row;
     if (!anchorEl.isConnected) return false;
 
     if (placement === "before") {
+      if (this.shouldInsertInsideAnchor(anchorEl)) {
+        const target = this.findInlineTextContainer(anchorEl);
+        target.insertBefore(ctrl.container, target.firstChild);
+        return true;
+      }
       const parent = anchorEl.parentElement;
       if (!parent) return false;
       parent.insertBefore(ctrl.container, anchorEl);

@@ -582,100 +582,112 @@ export const ContentApp: React.FC<ContentAppProps> = ({ siteMatch, routeVersion 
 
   return (
     <>
-      {/* Floating Speed Dial Container */}
+      {/* Floating Speed Dial Container (fixed strictly to 48x48 FAB box so expanding never pushes items off-screen) */}
       <div
-        style={{ position: "fixed", left: `${pos.x}px`, top: `${pos.y}px`, zIndex: 2147483640 }}
-        className={`flex flex-col ${alignClass} select-none`}
+        style={{
+          position: "fixed",
+          left: `${pos.x}px`,
+          top: `${pos.y}px`,
+          width: "48px",
+          height: "48px",
+          zIndex: 2147483640,
+        }}
+        className="select-none"
       >
-        <div className={`flex flex-col ${alignClass} gap-2 ${isNearTop ? "flex-col-reverse" : "flex-col"}`}>
-          {/* Expanded Action Buttons */}
-          {menuOpen && (
-            <div className={`flex flex-col ${alignClass} gap-2 py-1`}>
-              {(pageType === "list" || pageType === "other") && (
-                <button
-                  type="button"
-                  disabled={!!busyAction}
-                  onClick={handleOpenAdvancedList}
-                  title="以表格形式筛选并批量推送当前页种子"
-                  className="inline-flex items-center gap-2 rounded-full bg-indigo-600 px-3.5 py-2 text-xs font-semibold text-white shadow-lg transition hover:bg-indigo-700 disabled:opacity-60 cursor-pointer"
-                >
-                  {busyAction === "list" ? (
-                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                  ) : (
-                    <ListChecks className="h-3.5 w-3.5" />
-                  )}
-                  <span>高级列表</span>
-                </button>
-              )}
-
-              <button
-                type="button"
-                disabled={!!busyAction}
-                onClick={handleOpenPush}
-                title={pageType === "detail" ? "推送当前种子到 QB" : "推送当前页全部种子到 QB"}
-                className="inline-flex items-center gap-2 rounded-full bg-blue-600 px-3.5 py-2 text-xs font-semibold text-white shadow-lg transition hover:bg-blue-700 disabled:opacity-60 cursor-pointer"
-              >
-                {busyAction === "push" ? (
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                ) : (
-                  <CloudDownload className="h-3.5 w-3.5" />
-                )}
-                <span>推送到 QB</span>
-              </button>
-
-              <button
-                type="button"
-                disabled={!!busyAction}
-                onClick={handleCopyLinks}
-                title="复制下载链接"
-                className="inline-flex items-center gap-2 rounded-full bg-sky-600 px-3.5 py-2 text-xs font-semibold text-white shadow-lg transition hover:bg-sky-700 disabled:opacity-60 cursor-pointer"
-              >
-                {busyAction === "copy" ? (
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                ) : (
-                  <Copy className="h-3.5 w-3.5" />
-                )}
-                <span>复制链接</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => sendRuntimeMessage("openOptionsPage", { tab: "downloaders" })}
-                title="打开 PT-QB 助手配置页"
-                className="inline-flex items-center gap-2 rounded-full bg-slate-800 px-3.5 py-2 text-xs font-semibold text-white shadow-lg transition hover:bg-slate-900 cursor-pointer"
-              >
-                <Settings className="h-3.5 w-3.5" />
-                <span>插件配置</span>
-              </button>
-            </div>
-          )}
-
-          {/* Main Draggable FAB */}
-          <button
-            type="button"
-            onPointerDown={handlePointerDown}
-            onPointerMove={handlePointerMove}
-            onPointerUp={handlePointerUp}
-            onDragOver={(e) => {
-              if (!enableDragDrop) return;
-              e.preventDefault();
-              setIsDragOver(true);
+        {/* Expanded Action Buttons */}
+        {menuOpen && (
+          <div
+            style={{
+              position: "absolute",
+              ...(isNearTop ? { top: "calc(100% + 10px)" } : { bottom: "calc(100% + 10px)" }),
+              ...(isNearLeft ? { left: "0px" } : { right: "0px" }),
             }}
-            onDragEnter={(e) => {
-              if (!enableDragDrop) return;
-              e.preventDefault();
-              setIsDragOver(true);
-            }}
-            onDragLeave={() => setIsDragOver(false)}
-            onDrop={handleDropOnFab}
-            title={`PT-QB 助手 (${siteMatch.siteName}) · 点击展开菜单 / 拖动移动位置${enableDragDrop ? " / 拖入链接直接推送" : ""}`}
-            className={`flex h-12 w-12 items-center justify-center rounded-full border-2 border-white bg-gradient-to-br from-blue-600 to-indigo-600 shadow-xl transition hover:scale-105 active:scale-95 cursor-grab active:cursor-grabbing ${
-              isDragOver ? "ptqb-drop-active scale-110 ring-4 ring-blue-400/60" : ""
-            }`}
+            className={`flex w-max flex-col ${alignClass} gap-2`}
           >
-            <img src={iconUrl} alt="PT-QB" draggable={false} className="h-7 w-7 rounded-md pointer-events-none" />
-          </button>
-        </div>
+            {(pageType === "list" || pageType === "other") && (
+              <button
+                type="button"
+                disabled={!!busyAction}
+                onClick={handleOpenAdvancedList}
+                title="以表格形式筛选并批量推送当前页种子"
+                className="inline-flex items-center gap-2 whitespace-nowrap rounded-full bg-indigo-600 px-3.5 py-2 text-xs font-semibold text-white shadow-lg transition hover:bg-indigo-700 disabled:opacity-60 cursor-pointer"
+              >
+                {busyAction === "list" ? (
+                  <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" />
+                ) : (
+                  <ListChecks className="h-3.5 w-3.5 shrink-0" />
+                )}
+                <span>高级列表</span>
+              </button>
+            )}
+
+            <button
+              type="button"
+              disabled={!!busyAction}
+              onClick={handleOpenPush}
+              title={pageType === "detail" ? "推送当前种子到 QB" : "推送当前页全部种子到 QB"}
+              className="inline-flex items-center gap-2 whitespace-nowrap rounded-full bg-blue-600 px-3.5 py-2 text-xs font-semibold text-white shadow-lg transition hover:bg-blue-700 disabled:opacity-60 cursor-pointer"
+            >
+              {busyAction === "push" ? (
+                <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" />
+              ) : (
+                <CloudDownload className="h-3.5 w-3.5 shrink-0" />
+              )}
+              <span>推送到 QB</span>
+            </button>
+
+            <button
+              type="button"
+              disabled={!!busyAction}
+              onClick={handleCopyLinks}
+              title="复制下载链接"
+              className="inline-flex items-center gap-2 whitespace-nowrap rounded-full bg-sky-600 px-3.5 py-2 text-xs font-semibold text-white shadow-lg transition hover:bg-sky-700 disabled:opacity-60 cursor-pointer"
+            >
+              {busyAction === "copy" ? (
+                <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" />
+              ) : (
+                <Copy className="h-3.5 w-3.5 shrink-0" />
+              )}
+              <span>复制链接</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => sendRuntimeMessage("openOptionsPage", { tab: "downloaders" })}
+              title="打开 PT-QB 助手配置页"
+              className="inline-flex items-center gap-2 whitespace-nowrap rounded-full bg-slate-800 px-3.5 py-2 text-xs font-semibold text-white shadow-lg transition hover:bg-slate-900 cursor-pointer"
+            >
+              <Settings className="h-3.5 w-3.5 shrink-0" />
+              <span>插件配置</span>
+            </button>
+          </div>
+        )}
+
+        {/* Main Draggable FAB */}
+        <button
+          type="button"
+          onPointerDown={handlePointerDown}
+          onPointerMove={handlePointerMove}
+          onPointerUp={handlePointerUp}
+          onDragOver={(e) => {
+            if (!enableDragDrop) return;
+            e.preventDefault();
+            setIsDragOver(true);
+          }}
+          onDragEnter={(e) => {
+            if (!enableDragDrop) return;
+            e.preventDefault();
+            setIsDragOver(true);
+          }}
+          onDragLeave={() => setIsDragOver(false)}
+          onDrop={handleDropOnFab}
+          title={`PT-QB 助手 (${siteMatch.siteName}) · 点击展开菜单 / 拖动移动位置${enableDragDrop ? " / 拖入链接直接推送" : ""}`}
+          className={`flex h-12 w-12 items-center justify-center rounded-full border-2 border-white bg-gradient-to-br from-blue-600 to-indigo-600 shadow-xl transition hover:scale-105 active:scale-95 cursor-grab active:cursor-grabbing ${
+            isDragOver ? "ptqb-drop-active scale-110 ring-4 ring-blue-400/60" : ""
+          }`}
+        >
+          <img src={iconUrl} alt="PT-QB" draggable={false} className="h-7 w-7 rounded-md pointer-events-none" />
+        </button>
       </div>
 
       {/* Quick Push Popover (anchored next to inline row push button) */}
