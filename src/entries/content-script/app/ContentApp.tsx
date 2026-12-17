@@ -453,6 +453,8 @@ export const ContentApp: React.FC<ContentAppProps> = ({ siteMatch, routeVersion 
         open={showPushModal}
         torrents={pushTorrents}
         downloaders={settings?.downloaders ?? []}
+        lastDownloaderId={settings?.ui.lastDownloaderId}
+        lastDirectoryByDownloader={settings?.ui.lastDirectoryByDownloader}
         siteMatch={siteMatch}
         onClose={() => setShowPushModal(false)}
         onNotify={notify}
@@ -462,13 +464,11 @@ export const ContentApp: React.FC<ContentAppProps> = ({ siteMatch, routeVersion 
       <AdvancedListModal
         open={showAdvancedList}
         torrents={listTorrents}
+        downloaders={settings?.downloaders ?? []}
+        lastDownloaderId={settings?.ui.lastDownloaderId}
+        lastDirectoryByDownloader={settings?.ui.lastDirectoryByDownloader}
         siteMatch={siteMatch}
         onClose={() => setShowAdvancedList(false)}
-        onPushSelected={(selected) => {
-          setShowAdvancedList(false);
-          setPushTorrents(selected);
-          setShowPushModal(true);
-        }}
         onNotify={notify}
       />
 

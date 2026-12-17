@@ -18,6 +18,8 @@ export interface QBDownloader {
   address: string;
   /** qBittorrent v5.2+ API Key (Authorization: Bearer <token>) */
   token: string;
+  /** QB 级默认标签（所有目录默认沿用，若单目录单独填写了 tag 则覆盖此值） */
+  defaultTag?: string;
   enabled: boolean;
   /** 通过 Chrome DNR 移除 Origin 头，绕过 QB CSRF 校验 */
   bypassCSRF: boolean;
@@ -50,6 +52,8 @@ export interface CustomDomainMapping {
 
 export interface UIPreferences {
   floatingPosition?: { x: number; y: number };
+  lastDownloaderId?: string;
+  lastDirectoryByDownloader?: Record<string, string>;
   defaultOpenMenu: boolean;
   showContextMenu: boolean;
   enableDragDrop: boolean;

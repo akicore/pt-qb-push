@@ -10,7 +10,9 @@ import type { ISiteUserConfig } from "../types";
 export { isCloudflareBlocked } from "~/extends/axios/retryWhenCloudflareBlock.ts";
 export { sleep } from "~/helper.ts";
 
-export const axios = setupRetryWhenCloudflareBlock(setupReplaceUnsafeHeader(axiosRaw.create()));
+export const axios = setupRetryWhenCloudflareBlock(
+  setupReplaceUnsafeHeader(axiosRaw.create({ withCredentials: true })),
+);
 
 export async function store(
   siteId: string,

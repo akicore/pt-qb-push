@@ -7,7 +7,7 @@
 1. **多 qBittorrent 管理（纯 Token 授权）**
    - 仅使用 qBittorrent v5.2+ API Key（`Authorization: Bearer <token>`），无需用户名与密码。
    - 内置 Chrome `declarativeNetRequest` 自动绕过 CSRF 校验，支持一键测试连接与读取 QB 已有标签/分类。
-   - 每个 QB 可配置多个下载目录，**每个目录独立绑定自定义 QB 标签（Tags）与可选分类（Category）**。
+   - 每个 QB 支持设置**全局默认标签（`defaultTag`）**，所有目录默认沿用；同时支持**一行一条路径批量导入目录**（可选 `路径 | 别名 | 单独标签 | 分类`），单目录填写标签时自动覆盖全局默认标签，并支持可选分类（Category）。
 2. **右键菜单快捷推送**
    - 在 PT 站点右键任意种子下载链接 / 磁力链接 / M-Team 详情链接，直接选择 `QB 下载器 → 目录（附带标签与分类）` 推送。
    - 自动携带浏览器 Cookies 本地拉取 `.torrent` 中转上传至 QB，推送结果通过 Chrome 通知反馈。

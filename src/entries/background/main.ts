@@ -1,6 +1,7 @@
 import { registerMessageHandlers, sendRuntimeMessage, type MessageProtocol } from "@/messages.ts";
-import { loadSettings, subscribeSettings } from "~/shared/storage.ts";
-import type { ExtensionSettings, QBDirectory } from "~/shared/types.ts";
+import { resolveEffectiveTag } from "~/shared/qbHelper.ts";
+import { loadSettings, saveSettings, subscribeSettings } from "~/shared/storage.ts";
+import type { ExtensionSettings, QBDirectory, QBDownloader } from "~/shared/types.ts";
 import { matchLinkToSite, matchUrlToSite } from "./siteMatcher.ts";
 
 const ROOT_MENU_ID = "pt-qb-push-root";
@@ -82,12 +83,13 @@ function createMenuItem(props: chrome.contextMenus.CreateProperties): Promise<vo
   });
 }
 
-function formatDirectoryMenuTitle(dir: QBDirectory): string {
+function formatDirectoryMenuTitle(downloader: QBDownloader, dir: QBDirectory): string {
   const labelPart = dir.name?.trim()
     ? `${dir.name.trim()} (${dir.path || dir.category || "默认"})`
     : dir.path || dir.category || "默认目录";
   const extras: string[] = [];
-  if (dir.tag?.trim()) extras.push(`标签: ${dir.tag.trim()}`);
+  const effectiveTag = resolveEffectiveTag(downloader, dir);
+  if (effectiveTag) extras.push(`标签: ${effectiveTag}`);
   if (dir.category?.trim()) extras.push(`分类: ${dir.category.trim()}`);
   return extras.length > 0 ? `${labelPart}  [${extras.join(" | ")}]` : labelPart;
 }
@@ -116,14 +118,19 @@ async function rebuildContextMenusInternal(settings?: ExtensionSettings): Promis
 
   for (const downloader of enabledDownloaders) {
     const dlMenuId = encodeDownloaderMenuId(downloader.id);
+    const dirs = downloader.directories ?? [];
+    const defaultTag = downloader.defaultTag?.trim();
+
     await createMenuItem({
       id: dlMenuId,
       parentId: ROOT_MENU_ID,
-      title: `${downloader.name} (${downloader.address})`,
+      title:
+        dirs.length === 0 && defaultTag
+          ? `${downloader.name} (${downloader.address})  [标签: ${defaultTag}]`
+          : `${downloader.name} (${downloader.address})`,
       contexts: ["link"],
     });
 
-    const dirs = downloader.directories ?? [];
     if (dirs.length === 0) {
       continue;
     }
@@ -131,7 +138,7 @@ async function rebuildContextMenusInternal(settings?: ExtensionSettings): Promis
     await createMenuItem({
       id: encodeDefaultDirMenuId(downloader.id),
       parentId: dlMenuId,
-      title: "→ 默认目录（不指定路径与标签）",
+      title: defaultTag ? `→ 默认目录  [标签: ${defaultTag}]` : "→ 默认目录（不指定路径与标签）",
       contexts: ["link"],
     });
 
@@ -139,7 +146,7 @@ async function rebuildContextMenusInternal(settings?: ExtensionSettings): Promis
       await createMenuItem({
         id: encodeDirMenuId(downloader.id, dir.id),
         parentId: dlMenuId,
-        title: `→ ${formatDirectoryMenuTitle(dir)}`,
+        title: `→ ${formatDirectoryMenuTitle(downloader, dir)}`,
         contexts: ["link"],
       });
     }
@@ -181,6 +188,8 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
     : undefined;
   const siteMatch = matchLinkToSite(info.linkUrl, tab?.url, settings) ?? undefined;
 
+  const effectiveTag = resolveEffectiveTag(downloader, directory);
+
   try {
     const result = await forwardToOffscreen("pushTorrent", {
       torrent: {
@@ -193,7 +202,7 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
       directoryId: directory?.id,
       options: {
         savePath: directory?.path ?? "",
-        tag: directory?.tag ?? "",
+        tag: effectiveTag,
         category: directory?.category ?? "",
         addAtPaused: !downloader.autoStart,
       },
@@ -201,9 +210,8 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
     });
 
     if (result.success) {
-      const targetDesc = directory
-        ? `${downloader.name} → ${directory.name || directory.path || directory.category || "默认目录"}${directory.tag ? ` [标签: ${directory.tag}]` : ""}`
-        : `${downloader.name} → 默认目录`;
+      const dirLabel = directory ? directory.name || directory.path || directory.category || "默认目录" : "默认目录";
+      const targetDesc = `${downloader.name} → ${dirLabel}${effectiveTag ? ` [标签: ${effectiveTag}]` : ""}`;
       notify("PT-QB 助手 · 推送成功", targetDesc);
     } else if (result.needSiteConfig) {
       notify(
@@ -241,6 +249,14 @@ async function openOptionsTab(params?: { tab?: string; siteId?: string }) {
 }
 
 registerMessageHandlers("background", {
+  getSettings: async () => {
+    return await loadSettings();
+  },
+
+  setSettings: async ({ settings }) => {
+    await saveSettings(settings);
+  },
+
   matchSite: async ({ url }) => {
     const settings = await loadSettings();
     return matchUrlToSite(url, settings);

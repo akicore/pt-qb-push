@@ -1,11 +1,18 @@
-import type { AxiosRequestConfig } from "axios";
+import { isAxiosError, type AxiosRequestConfig } from "axios";
 import { toMerged } from "es-toolkit";
-import { NoUserInputError, type ITorrent } from "@ptd/site";
+import { NoUserInputError, type ITorrent, type TSite } from "@ptd/site";
 import { createSiteInstanceForMatch } from "@ptd/site/genericSite.ts";
 import { siteMetadataIndex } from "virtual:site-metadata-index";
 
 import { registerMessageHandlers } from "@/messages.ts";
 import { QBTokenClient } from "~/packages/qb/client.ts";
+import {
+  extractLetdownUrl,
+  hasSignedDownloadParam,
+  inferDetailPageUrl,
+} from "~/packages/qb/downloadRecovery.ts";
+import { getRemoteTorrentFile, TorrentFetchError, type ParsedTorrentFile } from "~/packages/qb/torrentFile.ts";
+import { resolveEffectiveTag } from "~/shared/qbHelper.ts";
 import { loadSettings } from "~/shared/storage.ts";
 import type {
   ExtensionSettings,
@@ -35,12 +42,19 @@ function checkMissingRequiredSiteInput(
   };
 }
 
+function hasHeaderCaseInsensitive(headers: Record<string, any> | undefined, name: string): boolean {
+  if (!headers) return false;
+  const target = name.toLowerCase();
+  return Object.keys(headers).some((k) => k.toLowerCase() === target);
+}
+
 async function resolveDownloadRequestConfig(
   torrent: Partial<ITorrent>,
   siteMatch: MatchedSiteInfo | undefined,
   settings: ExtensionSettings,
 ): Promise<{
   requestConfig?: AxiosRequestConfig;
+  siteInstance?: TSite;
   error?: string;
   needSiteConfig?: { siteId: string; siteName: string };
 }> {
@@ -55,16 +69,20 @@ async function resolveDownloadRequestConfig(
     return { requestConfig };
   }
 
+  let siteInstance: TSite | undefined;
+
   if (siteMatch) {
     try {
       const override = settings.siteOverrides[siteMatch.siteId];
-      const siteInstance = await createSiteInstanceForMatch(siteMatch, override);
+      siteInstance = await createSiteInstanceForMatch(siteMatch, override);
 
       // 优先检查：如果站点定义了需要额外凭证才能拿下载链接，且用户未填写
       const missing = checkMissingRequiredSiteInput(siteMatch, settings);
       const isDirectTorrentFileLink =
         !!torrent.link &&
-        (/\.torrent(\?|$)/i.test(torrent.link) || /download\.php\?/i.test(torrent.link) || /passkey=/i.test(torrent.link));
+        (/\.torrent(\?|$)/i.test(torrent.link) ||
+          /download\.php\?/i.test(torrent.link) ||
+          /passkey=/i.test(torrent.link));
 
       if (missing && !isDirectTorrentFileLink) {
         return {
@@ -73,8 +91,36 @@ async function resolveDownloadRequestConfig(
         };
       }
 
-      const siteReq = await siteInstance.getTorrentDownloadRequestConfig(torrent as ITorrent);
+      const normalizedTorrent: Partial<ITorrent> = { ...torrent };
+
+      // 如果用户右键点击的是「种子详情页链接」（如 details.php?id=123）而非直接下载链接，
+      // 则将其识别为详情页 URL 并清空 link，让站点解析器自动拉取详情页提取真实 .torrent 下载地址。
+      const detailPatterns = (siteInstance.metadata.detail?.urlPattern ?? []) as (string | RegExp)[];
+      const looksLikeDirectDownload =
+        !!normalizedTorrent.link &&
+        (/\.torrent(\?|$)/i.test(normalizedTorrent.link) ||
+          /download\.php\?/i.test(normalizedTorrent.link) ||
+          /\/download\//i.test(normalizedTorrent.link) ||
+          /passkey=/i.test(normalizedTorrent.link));
+
+      if (
+        normalizedTorrent.link &&
+        !looksLikeDirectDownload &&
+        detailPatterns.some((pattern) =>
+          pattern instanceof RegExp
+            ? pattern.test(normalizedTorrent.link!)
+            : new RegExp(pattern, "i").test(normalizedTorrent.link!),
+        )
+      ) {
+        normalizedTorrent.url = normalizedTorrent.link;
+        delete normalizedTorrent.link;
+      }
+
+      const siteReq = await siteInstance.getTorrentDownloadRequestConfig(normalizedTorrent as ITorrent);
       requestConfig = toMerged(requestConfig, siteReq);
+      if (requestConfig.url && !/^https?:|^magnet:/i.test(requestConfig.url)) {
+        requestConfig.url = new URL(requestConfig.url, requestConfig.baseURL || siteMatch.matchedOrigin).toString();
+      }
     } catch (err) {
       if (err instanceof NoUserInputError) {
         return {
@@ -98,13 +144,106 @@ async function resolveDownloadRequestConfig(
         };
       }
     }
+
+    // 默认补上同源 Referer，避免部分 PT 站（如 NexusPHP 防盗链/WAF）拒绝无 Referer 的直接下载请求
+    if (!hasHeaderCaseInsensitive(requestConfig.headers as Record<string, any> | undefined, "referer")) {
+      requestConfig.headers = {
+        ...(requestConfig.headers as Record<string, any> | undefined),
+        Referer: torrent.url || siteMatch.matchedOrigin,
+      };
+    }
   }
 
   if (!requestConfig.url) {
     return { error: "无法解析该种子的下载链接" };
   }
 
-  return { requestConfig };
+  return { requestConfig, siteInstance };
+}
+
+async function fetchTorrentWithAutoRecovery(
+  requestConfig: AxiosRequestConfig,
+  torrent: Partial<ITorrent>,
+  siteInstance: TSite | undefined,
+  siteMatch: MatchedSiteInfo | undefined,
+): Promise<ParsedTorrentFile> {
+  const tryFetchWithLetdown = async (cfg: AxiosRequestConfig): Promise<ParsedTorrentFile> => {
+    try {
+      return await getRemoteTorrentFile(cfg);
+    } catch (err) {
+      // 恢复路径 1：如果返回了 NexusPHP 下载确认页（包含 letdown=1），自动带 letdown=1 重试
+      if (err instanceof TorrentFetchError && err.bodySnippet && cfg.url) {
+        const confirmUrl = extractLetdownUrl(err.bodySnippet, err.finalUrl || cfg.url);
+        if (confirmUrl && confirmUrl !== cfg.url) {
+          return await getRemoteTorrentFile({
+            ...cfg,
+            url: confirmUrl,
+            headers: {
+              ...(cfg.headers as Record<string, any> | undefined),
+              Referer: err.finalUrl || cfg.url,
+            },
+          });
+        }
+      }
+      throw err;
+    }
+  };
+
+  try {
+    return await tryFetchWithLetdown(requestConfig);
+  } catch (firstErr) {
+    const isRecoverableSiteError =
+      firstErr instanceof TorrentFetchError ||
+      (isAxiosError(firstErr) && (firstErr.response?.status === 403 || firstErr.response?.status === 400 || firstErr.response?.status === 404));
+
+    // 恢复路径 2：针对列表页右键拿到的裸 download.php?id=xxx（缺少 downhash / passkey / sign）
+    // 自动拉取该种子的详情页（如 details.php?id=xxx），走与详情页悬浮球相同的选择器提取签名下载链接后重试。
+    if (
+      isRecoverableSiteError &&
+      siteInstance &&
+      siteMatch &&
+      requestConfig.url &&
+      siteInstance.metadata.detail?.selectors?.link &&
+      !hasSignedDownloadParam(requestConfig.url)
+    ) {
+      const detailPatterns = (siteInstance.metadata.detail.urlPattern ?? []) as (string | RegExp)[];
+      const detailUrl = inferDetailPageUrl(
+        requestConfig.url,
+        detailPatterns,
+        siteMatch.matchedOrigin,
+        torrent.url,
+      );
+
+      if (detailUrl) {
+        try {
+          let recoveredLink = await siteInstance.getTorrentDownloadLink({
+            site: siteMatch.siteId,
+            url: detailUrl,
+            id: torrent.id,
+          } as ITorrent);
+
+          if (recoveredLink && !/^https?:|^magnet:/i.test(recoveredLink)) {
+            recoveredLink = new URL(recoveredLink, detailUrl).toString();
+          }
+
+          if (recoveredLink && recoveredLink !== requestConfig.url) {
+            return await tryFetchWithLetdown({
+              ...requestConfig,
+              url: recoveredLink,
+              headers: {
+                ...(requestConfig.headers as Record<string, any> | undefined),
+                Referer: detailUrl,
+              },
+            });
+          }
+        } catch (recoveryErr) {
+          console.warn("[PT-QB] Detail-page signed-link recovery failed:", recoveryErr);
+        }
+      }
+    }
+
+    throw firstErr;
+  }
 }
 
 async function handlePushTorrent(payload: PushTorrentPayload): Promise<PushTorrentResult> {
@@ -120,7 +259,7 @@ async function handlePushTorrent(payload: PushTorrentPayload): Promise<PushTorre
 
   const mergedOptions: PushTorrentOptions = {
     savePath: payload.options?.savePath ?? directory?.path ?? "",
-    tag: payload.options?.tag ?? directory?.tag ?? "",
+    tag: resolveEffectiveTag(downloader, directory, payload.options?.tag),
     category: payload.options?.category ?? directory?.category ?? "",
     addAtPaused: payload.options?.addAtPaused ?? !downloader.autoStart,
     autoTMM: payload.options?.autoTMM,
@@ -140,7 +279,42 @@ async function handlePushTorrent(payload: PushTorrentPayload): Promise<PushTorre
   }
 
   const client = new QBTokenClient(downloader);
-  const addResult = await client.addTorrent(resolved.requestConfig.url!, mergedOptions, resolved.requestConfig);
+  const targetUrl = resolved.requestConfig.url!;
+
+  if (targetUrl.startsWith("magnet:")) {
+    const addResult = await client.addTorrent(targetUrl, mergedOptions);
+    return {
+      success: addResult.success,
+      downloaderName: downloader.name,
+      message: addResult.message,
+    };
+  }
+
+  let torrentFile: ParsedTorrentFile;
+  try {
+    torrentFile = await fetchTorrentWithAutoRecovery(
+      resolved.requestConfig,
+      payload.torrent,
+      resolved.siteInstance,
+      payload.siteMatch,
+    );
+  } catch (err) {
+    const msg =
+      err instanceof TorrentFetchError
+        ? err.message
+        : isAxiosError(err) && err.response?.status
+          ? `拉取种子文件失败 (HTTP ${err.response.status})`
+          : err instanceof Error
+            ? err.message
+            : String(err);
+    return {
+      success: false,
+      downloaderName: downloader.name,
+      message: msg,
+    };
+  }
+
+  const addResult = await client.addTorrent(targetUrl, mergedOptions, resolved.requestConfig, torrentFile);
   return {
     success: addResult.success,
     downloaderName: downloader.name,
@@ -166,7 +340,6 @@ registerMessageHandlers("offscreen", {
         if (res.needSiteConfig) {
           needSiteConfig = res.needSiteConfig;
           errors.push(res.message || "缺少站点凭证");
-          // 批量推送遇到需要配置站点凭证时提前终止，避免重复刷失败请求
           failedCount += items.length - (successCount + failedCount);
           break;
         }

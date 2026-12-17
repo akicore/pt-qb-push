@@ -9,6 +9,7 @@ import {
   Eye,
   EyeOff,
   FolderPlus,
+  ListPlus,
   Loader2,
   PlugZap,
   Plus,
@@ -19,6 +20,7 @@ import {
   XCircle,
 } from "lucide-react";
 import { sendRuntimeMessage } from "@/messages.ts";
+import { parseBatchDirectories } from "~/shared/qbHelper.ts";
 import type { QBDirectory, QBDownloader, TestQBResult } from "~/shared/types.ts";
 
 interface DownloadersTabProps {
@@ -44,10 +46,11 @@ function createEmptyDownloader(sortIndex: number): QBDownloader {
     name: `qBittorrent ${sortIndex + 1}`,
     address: "http://127.0.0.1:8080",
     token: "",
+    defaultTag: "",
     enabled: true,
     bypassCSRF: true,
     autoStart: true,
-    directories: [createEmptyDirectory()],
+    directories: [],
     sortIndex,
   };
 }
@@ -63,6 +66,8 @@ export const DownloadersTab: React.FC<DownloadersTabProps> = ({ downloaders, com
   const [testResults, setTestResults] = useState<Record<string, TestQBResult>>({});
   const [fetchingMetaId, setFetchingMetaId] = useState<string | null>(null);
   const [remoteMeta, setRemoteMeta] = useState<Record<string, { tags: string[]; categories: string[] }>>({});
+  const [batchOpenId, setBatchOpenId] = useState<string | null>(null);
+  const [batchText, setBatchText] = useState("");
 
   const toggleExpand = (id: string) => {
     setExpandedIds((prev) => ({ ...prev, [id]: !prev[id] }));
@@ -158,6 +163,37 @@ export const DownloadersTab: React.FC<DownloadersTabProps> = ({ downloaders, com
     await updateDownloader(dl.id, { directories: copy });
   };
 
+  const handleOpenBatchImport = (dlId: string) => {
+    if (batchOpenId === dlId) {
+      setBatchOpenId(null);
+      setBatchText("");
+    } else {
+      setBatchOpenId(dlId);
+      setBatchText("");
+    }
+  };
+
+  const handleConfirmBatchImport = async (dl: QBDownloader) => {
+    const parsed = parseBatchDirectories(batchText, dl.directories);
+    if (parsed.totalValidLines === 0) {
+      onToast("请输入至少一条有效路径（一行一条）", "error");
+      return;
+    }
+    if (parsed.items.length === 0) {
+      onToast(`所输入路径均已存在（跳过 ${parsed.skippedDuplicates} 条重复）`, "info");
+      return;
+    }
+    // 清理未填写的空白占位行后再追加，避免列表留空行
+    const cleanedExisting = dl.directories.filter((d) => d.path.trim() || d.name.trim() || d.tag.trim() || d.category.trim());
+    await updateDownloader(dl.id, {
+      directories: [...cleanedExisting, ...parsed.items],
+    });
+    setBatchOpenId(null);
+    setBatchText("");
+    const dupNote = parsed.skippedDuplicates > 0 ? `，跳过 ${parsed.skippedDuplicates} 条重复` : "";
+    onToast(`批量导入成功：新增 ${parsed.items.length} 个目录${dupNote}`, "success");
+  };
+
   return (
     <div className="space-y-3">
       <div className="flex items-center justify-between gap-2">
@@ -229,6 +265,11 @@ export const DownloadersTab: React.FC<DownloadersTabProps> = ({ downloaders, com
                         <span className="shrink-0 rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-600">
                           {dl.directories.length} 个目录
                         </span>
+                        {dl.defaultTag?.trim() && (
+                          <span className="shrink-0 rounded-full bg-blue-50 px-2 py-0.5 text-[11px] font-medium text-blue-700">
+                            默认标签: {dl.defaultTag.trim()}
+                          </span>
+                        )}
                         {!dl.enabled && (
                           <span className="shrink-0 rounded-full bg-amber-100 px-2 py-0.5 text-[11px] font-medium text-amber-700">
                             已停用
@@ -337,26 +378,42 @@ export const DownloadersTab: React.FC<DownloadersTabProps> = ({ downloaders, com
                       </div>
                     </div>
 
-                    <div>
-                      <label className="mb-1 block text-xs font-medium text-slate-600">
-                        API Token（qBittorrent v5.2+ Bearer Token）
-                      </label>
-                      <div className="relative">
+                    <div className={`grid gap-2.5 ${compact ? "grid-cols-1" : "grid-cols-2"}`}>
+                      <div>
+                        <label className="mb-1 block text-xs font-medium text-slate-600">
+                          API Token（qBittorrent v5.2+ Bearer Token）
+                        </label>
+                        <div className="relative">
+                          <input
+                            type={showTokens[dl.id] ? "text" : "password"}
+                            value={dl.token}
+                            onChange={(e) => updateDownloader(dl.id, { token: e.target.value })}
+                            placeholder="粘贴 qbt_... API 密钥（无需账号密码）"
+                            className="w-full rounded-lg border border-slate-200 bg-white py-1.5 pr-8 pl-2.5 font-mono text-xs text-slate-800 outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-500/15"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => setShowTokens((prev) => ({ ...prev, [dl.id]: !prev[dl.id] }))}
+                            className="absolute top-1/2 right-2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer"
+                            title={showTokens[dl.id] ? "隐藏 Token" : "显示 Token"}
+                          >
+                            {showTokens[dl.id] ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+                          </button>
+                        </div>
+                      </div>
+
+                      <div>
+                        <label className="mb-1 block text-xs font-medium text-slate-600">
+                          默认 QB 标签（所有目录生效，单目录可覆盖）
+                        </label>
                         <input
-                          type={showTokens[dl.id] ? "text" : "password"}
-                          value={dl.token}
-                          onChange={(e) => updateDownloader(dl.id, { token: e.target.value })}
-                          placeholder="粘贴 qbt_... API 密钥（无需账号密码）"
-                          className="w-full rounded-lg border border-slate-200 bg-white py-1.5 pr-8 pl-2.5 font-mono text-xs text-slate-800 outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-500/15"
+                          type="text"
+                          list={meta ? tagsListId : undefined}
+                          value={dl.defaultTag ?? ""}
+                          onChange={(e) => updateDownloader(dl.id, { defaultTag: e.target.value })}
+                          placeholder="如：cineflow（多个用逗号分隔，留空则不设默认）"
+                          className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-800 outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-500/15"
                         />
-                        <button
-                          type="button"
-                          onClick={() => setShowTokens((prev) => ({ ...prev, [dl.id]: !prev[dl.id] }))}
-                          className="absolute top-1/2 right-2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer"
-                          title={showTokens[dl.id] ? "隐藏 Token" : "显示 Token"}
-                        >
-                          {showTokens[dl.id] ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
-                        </button>
                       </div>
                     </div>
 
@@ -388,7 +445,7 @@ export const DownloadersTab: React.FC<DownloadersTabProps> = ({ downloaders, com
                           <Tag className="h-3.5 w-3.5 text-blue-600" />
                           <span>下载目录与自定义标签</span>
                         </div>
-                        <div className="flex items-center gap-1.5">
+                        <div className="flex flex-wrap items-center gap-1.5">
                           <button
                             type="button"
                             onClick={() => handleFetchMeta(dl)}
@@ -401,6 +458,18 @@ export const DownloadersTab: React.FC<DownloadersTabProps> = ({ downloaders, com
                           </button>
                           <button
                             type="button"
+                            onClick={() => handleOpenBatchImport(dl.id)}
+                            className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 text-[11px] font-medium transition cursor-pointer ${
+                              batchOpenId === dl.id
+                                ? "border-blue-600 bg-blue-50 text-blue-700"
+                                : "border-slate-200 bg-white text-slate-700 hover:bg-slate-100"
+                            }`}
+                          >
+                            <ListPlus className="h-3 w-3" />
+                            批量导入
+                          </button>
+                          <button
+                            type="button"
                             onClick={() => handleAddDirectory(dl)}
                             className="inline-flex items-center gap-1 rounded-md bg-slate-800 px-2 py-1 text-[11px] font-medium text-white hover:bg-slate-900 cursor-pointer"
                           >
@@ -409,6 +478,60 @@ export const DownloadersTab: React.FC<DownloadersTabProps> = ({ downloaders, com
                           </button>
                         </div>
                       </div>
+
+                      {batchOpenId === dl.id && (() => {
+                        const preview = parseBatchDirectories(batchText, dl.directories);
+                        return (
+                          <div className="space-y-2 rounded-lg border border-blue-200 bg-blue-50/40 p-2.5">
+                            <div className="flex items-center justify-between gap-2 text-[11px]">
+                              <span className="font-semibold text-blue-800">批量导入目录（一行一条路径）</span>
+                              <span className="text-slate-500">
+                                可选附加：<code className="rounded bg-white px-1">路径 | 别名 | 单独标签 | 分类</code>
+                              </span>
+                            </div>
+                            <textarea
+                              rows={5}
+                              value={batchText}
+                              onChange={(e) => setBatchText(e.target.value)}
+                              placeholder={
+                                "/downloads/movies\n/downloads/tv\n/downloads/anime | 动漫 | bangumi\n/downloads/music | 无损音乐 | music | audio"
+                              }
+                              className="w-full rounded-md border border-slate-200 bg-white p-2 font-mono text-xs text-slate-800 outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-500/15"
+                            />
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="text-[11px] text-slate-500">
+                                {preview.totalValidLines === 0
+                                  ? dl.defaultTag?.trim()
+                                    ? `未单独写标签的路径将自动使用默认标签「${dl.defaultTag.trim()}」`
+                                    : "粘贴多行目录路径后点击导入，自动跳过重复路径"
+                                  : `识别 ${preview.totalValidLines} 条，将新增 ${preview.items.length} 个目录${
+                                      preview.skippedDuplicates > 0 ? `（跳过 ${preview.skippedDuplicates} 条重复）` : ""
+                                    }`}
+                              </span>
+                              <div className="flex items-center gap-1.5">
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setBatchOpenId(null);
+                                    setBatchText("");
+                                  }}
+                                  className="rounded-md border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-600 hover:bg-slate-100 cursor-pointer"
+                                >
+                                  取消
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={preview.items.length === 0}
+                                  onClick={() => handleConfirmBatchImport(dl)}
+                                  className="rounded-md bg-blue-600 px-3 py-1 text-[11px] font-medium text-white hover:bg-blue-700 disabled:opacity-40 cursor-pointer"
+                                >
+                                  导入 ({preview.items.length})
+                                </button>
+                              </div>
+                            </div>
+                          </div>
+                        );
+                      })()}
 
                       {meta && (meta.tags.length > 0 || meta.categories.length > 0) && (
                         <div className="rounded-lg border border-blue-100 bg-blue-50/50 px-2.5 py-1.5 text-[11px] text-slate-600">
@@ -470,13 +593,13 @@ export const DownloadersTab: React.FC<DownloadersTabProps> = ({ downloaders, com
                                   />
                                 </div>
                                 <div className={compact ? "col-span-1" : "col-span-3"}>
-                                  <label className="mb-0.5 block text-[11px] text-slate-500">QB 标签（逗号分隔）</label>
+                                  <label className="mb-0.5 block text-[11px] text-slate-500">单独标签（可选，覆盖默认）</label>
                                   <input
                                     type="text"
                                     list={meta ? tagsListId : undefined}
                                     value={dir.tag}
                                     onChange={(e) => handleUpdateDirectory(dl, dir.id, { tag: e.target.value })}
-                                    placeholder="如：cineflow"
+                                    placeholder={dl.defaultTag?.trim() ? `留空沿用: ${dl.defaultTag.trim()}` : "如：cineflow"}
                                     className="w-full rounded border border-slate-200 px-2 py-1 text-xs outline-none focus:border-blue-500"
                                   />
                                 </div>

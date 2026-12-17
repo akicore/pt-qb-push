@@ -2,7 +2,7 @@ import axiosRaw, { isAxiosError, type AxiosRequestConfig } from "axios";
 import urlJoin from "url-join";
 import { setupReplaceUnsafeHeader } from "~/extends/axios/replaceUnsafeHeader.ts";
 import type { PushTorrentOptions, QBDownloader, TestQBResult } from "~/shared/types.ts";
-import { getRemoteTorrentFile } from "./torrentFile.ts";
+import { getRemoteTorrentFile, type ParsedTorrentFile } from "./torrentFile.ts";
 
 const CATEGORY_PREFIX = "category:";
 const qbAxios = setupReplaceUnsafeHeader(axiosRaw.create());
@@ -202,6 +202,7 @@ export class QBTokenClient {
     url: string,
     options: PushTorrentOptions = {},
     downloadRequestConfig?: AxiosRequestConfig,
+    preFetchedFile?: ParsedTorrentFile,
   ): Promise<{ success: boolean; message?: string }> {
     if (!this.address || !this.token) {
       return { success: false, message: "qBittorrent 地址或 Token 未配置" };
@@ -209,7 +210,12 @@ export class QBTokenClient {
 
     try {
       let formData: FormData;
-      if (url.startsWith("magnet:")) {
+      if (preFetchedFile) {
+        formData = buildAddTorrentFormData(
+          { type: "file", blob: preFetchedFile.blob, filename: preFetchedFile.name },
+          options,
+        );
+      } else if (url.startsWith("magnet:")) {
         formData = buildAddTorrentFormData({ type: "url", url }, options);
       } else {
         const torrentFile = await getRemoteTorrentFile({

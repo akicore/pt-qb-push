@@ -1,5 +1,6 @@
 import type { ITorrent } from "@ptd/site/types/torrent";
 import type {
+  ExtensionSettings,
   MatchedSiteInfo,
   PushTorrentPayload,
   PushTorrentResult,
@@ -9,6 +10,8 @@ import type {
 
 export interface MessageProtocol {
   // Background handlers
+  getSettings: { req: undefined; res: ExtensionSettings };
+  setSettings: { req: { settings: ExtensionSettings }; res: void };
   matchSite: { req: { url: string }; res: MatchedSiteInfo | null };
   openOptionsPage: { req: { tab?: string; siteId?: string } | undefined; res: void };
   updateDNRSessionRule: { req: { rule: chrome.declarativeNetRequest.Rule }; res: void };

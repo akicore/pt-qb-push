@@ -2,6 +2,24 @@ import { DEFAULT_EXTENSION_SETTINGS, type ExtensionSettings, type SiteOverrideCo
 
 export const SETTINGS_STORAGE_KEY = "pt_qb_push_settings";
 
+function hasDirectChromeStorage(): boolean {
+  return typeof chrome !== "undefined" && Boolean(chrome.storage?.local);
+}
+
+async function proxyStorageMessage<T>(type: "getSettings" | "setSettings", data?: unknown): Promise<T> {
+  const reply = (await chrome.runtime.sendMessage({
+    __ptqb__: true,
+    target: "background",
+    type,
+    data,
+  })) as { ok: boolean; data?: T; error?: string } | undefined;
+
+  if (!reply || !reply.ok) {
+    throw new Error(reply?.error || `Failed to proxy storage message "${type}"`);
+  }
+  return reply.data as T;
+}
+
 export function mergeWithDefaultSettings(raw?: Partial<ExtensionSettings> | null): ExtensionSettings {
   const input = raw ?? {};
   return {
@@ -18,12 +36,21 @@ export function mergeWithDefaultSettings(raw?: Partial<ExtensionSettings> | null
 }
 
 export async function loadSettings(): Promise<ExtensionSettings> {
-  const res = await chrome.storage.local.get(SETTINGS_STORAGE_KEY);
-  return mergeWithDefaultSettings(res?.[SETTINGS_STORAGE_KEY] as Partial<ExtensionSettings> | undefined);
+  if (hasDirectChromeStorage()) {
+    const res = await chrome.storage.local.get(SETTINGS_STORAGE_KEY);
+    return mergeWithDefaultSettings(res?.[SETTINGS_STORAGE_KEY] as Partial<ExtensionSettings> | undefined);
+  }
+  // Chrome MV3 Offscreen Document 中没有 chrome.storage API，需要通过 background 代理读取
+  const remote = await proxyStorageMessage<Partial<ExtensionSettings>>("getSettings");
+  return mergeWithDefaultSettings(remote);
 }
 
 export async function saveSettings(settings: ExtensionSettings): Promise<void> {
-  await chrome.storage.local.set({ [SETTINGS_STORAGE_KEY]: settings });
+  if (hasDirectChromeStorage()) {
+    await chrome.storage.local.set({ [SETTINGS_STORAGE_KEY]: settings });
+    return;
+  }
+  await proxyStorageMessage<void>("setSettings", { settings });
 }
 
 export async function updateSettings(
@@ -71,6 +98,9 @@ export function normalizeHost(input: string): string {
 }
 
 export function subscribeSettings(listener: (settings: ExtensionSettings) => void): () => void {
+  if (typeof chrome === "undefined" || !chrome.storage?.onChanged) {
+    return () => {};
+  }
   const handler = (changes: Record<string, chrome.storage.StorageChange>, areaName: string) => {
     if (areaName === "local" && changes[SETTINGS_STORAGE_KEY]) {
       listener(mergeWithDefaultSettings(changes[SETTINGS_STORAGE_KEY].newValue as Partial<ExtensionSettings>));

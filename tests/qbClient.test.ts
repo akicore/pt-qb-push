@@ -1,5 +1,8 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { buildAddTorrentFormData, normalizeQBAddress, normalizeQBToken } from "../src/packages/qb/client.ts";
+import { parseBatchDirectories, resolveEffectiveTag } from "../src/shared/qbHelper.ts";
+import { loadSettings, saveSettings } from "../src/shared/storage.ts";
+import { DEFAULT_EXTENSION_SETTINGS } from "../src/shared/types.ts";
 
 describe("QBTokenClient helpers", () => {
   it("normalizes Bearer prefix and whitespace in API token", () => {
@@ -61,5 +64,86 @@ describe("QBTokenClient helpers", () => {
     expect(fd.get("category")).toBe("anime");
     expect(fd.get("autoTMM")).toBe("true");
     expect(fd.get("tags")).toBe("bangumi");
+  });
+});
+
+describe("QB defaultTag & batch directory import helpers", () => {
+  it("resolves effective tag with priority: override > directory tag > downloader defaultTag", () => {
+    const dl = { defaultTag: "cineflow" };
+    expect(resolveEffectiveTag(dl, undefined)).toBe("cineflow");
+    expect(resolveEffectiveTag(dl, { tag: "" })).toBe("cineflow");
+    expect(resolveEffectiveTag(dl, { tag: "  " })).toBe("cineflow");
+    expect(resolveEffectiveTag(dl, { tag: "保种" })).toBe("保种");
+    expect(resolveEffectiveTag(dl, { tag: "保种" }, "临时标签")).toBe("临时标签");
+    expect(resolveEffectiveTag({ defaultTag: "" }, { tag: "" })).toBe("");
+  });
+
+  it("parses one-path-per-line and optional pipe-delimited fields while skipping duplicates", () => {
+    const existing = [{ id: "e1", name: "Movies", path: "/downloads/movies", tag: "", category: "" }];
+    const raw = [
+      "  /downloads/movies  ",
+      "",
+      "/downloads/tv",
+      "/downloads/tv",
+      "/downloads/anime | 动漫 | bangumi",
+      "/downloads/music | 无损 | music | audio",
+      "D:\\Media\\4K | 4K原盘",
+    ].join("\n");
+
+    const res = parseBatchDirectories(raw, existing);
+    expect(res.totalValidLines).toBe(6);
+    expect(res.skippedDuplicates).toBe(2);
+    expect(res.items).toHaveLength(4);
+    expect(res.items[0]).toMatchObject({ path: "/downloads/tv", name: "", tag: "", category: "" });
+    expect(res.items[1]).toMatchObject({ path: "/downloads/anime", name: "动漫", tag: "bangumi", category: "" });
+    expect(res.items[2]).toMatchObject({ path: "/downloads/music", name: "无损", tag: "music", category: "audio" });
+    expect(res.items[3]).toMatchObject({ path: "D:\\Media\\4K", name: "4K原盘", tag: "", category: "" });
+  });
+});
+
+describe("storage offscreen proxy fallback", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("proxies loadSettings and saveSettings via chrome.runtime.sendMessage when chrome.storage is unavailable (offscreen document)", async () => {
+    const mockSend = vi.fn().mockImplementation(async (msg) => {
+      if (msg.type === "getSettings") {
+        return {
+          ok: true,
+          data: {
+            ...DEFAULT_EXTENSION_SETTINGS,
+            downloaders: [{ id: "qb1", name: "qb-gd", address: "http://qb.example", token: "qbt_1", enabled: true, bypassCSRF: true, autoStart: true, directories: [], sortIndex: 0 }],
+          },
+        };
+      }
+      if (msg.type === "setSettings") {
+        return { ok: true };
+      }
+      return { ok: false, error: "unexpected" };
+    });
+
+    vi.stubGlobal("chrome", {
+      runtime: { sendMessage: mockSend },
+      // storage intentionally omitted to simulate Chrome MV3 Offscreen Document
+    });
+
+    const loaded = await loadSettings();
+    expect(loaded.downloaders).toHaveLength(1);
+    expect(loaded.downloaders[0].name).toBe("qb-gd");
+    expect(mockSend).toHaveBeenCalledWith({
+      __ptqb__: true,
+      target: "background",
+      type: "getSettings",
+      data: undefined,
+    });
+
+    await saveSettings(loaded);
+    expect(mockSend).toHaveBeenCalledWith({
+      __ptqb__: true,
+      target: "background",
+      type: "setSettings",
+      data: { settings: loaded },
+    });
   });
 });
