@@ -1,13 +1,17 @@
 import { INLINE_CONTROL_ATTR, INLINE_STYLE_ID, type MatchedListRow } from "./listRowMatcher.ts";
+import { extractTorrentMediaTitle } from "./mediaTitleExtractor.ts";
 
 export interface InlineRowCallbacks {
   onToggleSelect: (key: string) => void;
   onQuickPushClick: (row: MatchedListRow, anchorRect: DOMRect) => void;
+  onCopyTitleClick: (row: MatchedListRow, extractedTitle: string) => boolean | Promise<boolean>;
 }
 
 const CHECK_SVG = `<svg viewBox="0 0 12 12" width="10" height="10" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.2 6.3 4.8 8.9 9.8 3.3"/></svg>`;
 
 const SEND_SVG = `<svg viewBox="0 0 16 16" width="11" height="11" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14.2 1.8 7.3 8.7"/><path d="M14.2 1.8 9.8 14.2 7.3 8.7 1.8 6.2 14.2 1.8Z"/></svg>`;
+
+const COPY_SVG = `<svg viewBox="0 0 16 16" width="11" height="11" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5.5" y="5.5" width="8" height="8" rx="1.6"/><path d="M3.5 10.5H3a1.5 1.5 0 0 1-1.5-1.5V3A1.5 1.5 0 0 1 3 1.5h6A1.5 1.5 0 0 1 10.5 3v.5"/></svg>`;
 
 const DONE_SVG = `<svg viewBox="0 0 16 16" width="11" height="11" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.2 8.4 6.5 11.7 12.8 4.8"/></svg>`;
 
@@ -36,7 +40,8 @@ const INLINE_STYLES = `
 }
 
 .ptqb-row-chk,
-.ptqb-row-push {
+.ptqb-row-push,
+.ptqb-row-copy {
   all: initial;
   box-sizing: border-box !important;
   display: inline-flex !important;
@@ -111,6 +116,35 @@ const INLINE_STYLES = `
   cursor: wait !important;
 }
 
+.ptqb-row-copy {
+  width: 18px !important;
+  height: 18px !important;
+  border-radius: 5px !important;
+  border: 1px solid #cbd5e1 !important;
+  background: #f8fafc !important;
+  color: #475569 !important;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.08) !important;
+}
+
+.ptqb-row-copy:hover {
+  border-color: #334155 !important;
+  background: #334155 !important;
+  color: #ffffff !important;
+  transform: translateY(-0.5px) !important;
+}
+
+.ptqb-row-copy[data-state="copied"] {
+  border-color: #6ee7b7 !important;
+  background: #ecfdf5 !important;
+  color: #059669 !important;
+}
+
+.ptqb-row-copy[data-state="copied"]:hover {
+  border-color: #059669 !important;
+  background: #059669 !important;
+  color: #ffffff !important;
+}
+
 .ptqb-row-ctl svg {
   display: block !important;
   pointer-events: none !important;
@@ -127,6 +161,8 @@ interface MountedControl {
   container: HTMLSpanElement;
   checkBtn: HTMLButtonElement;
   pushBtn: HTMLButtonElement;
+  copyBtn: HTMLButtonElement;
+  copyResetTimer?: number;
 }
 
 export class ListRowEnhancer {
@@ -158,6 +194,35 @@ export class ListRowEnhancer {
     this.doc.getElementById(INLINE_STYLE_ID)?.remove();
   }
 
+  private resolveMediaTitle(row: MatchedListRow): string {
+    const fallbackText = row.anchorEl.getAttribute("title") || row.anchorEl.textContent || "";
+    return extractTorrentMediaTitle(row.torrent, fallbackText);
+  }
+
+  private updateCopyTooltip(ctrl: MountedControl): void {
+    if (ctrl.copyBtn.dataset.state === "copied") return;
+    const mediaTitle = this.resolveMediaTitle(ctrl.row);
+    ctrl.copyBtn.title = mediaTitle ? `复制剧名：${mediaTitle}` : "提取并复制剧名";
+  }
+
+  private flashCopiedState(key: string, copiedTitle: string): void {
+    const ctrl = this.mounted.get(key);
+    if (!ctrl || !ctrl.copyBtn.isConnected) return;
+    if (ctrl.copyResetTimer !== undefined) {
+      window.clearTimeout(ctrl.copyResetTimer);
+    }
+    ctrl.copyBtn.dataset.state = "copied";
+    ctrl.copyBtn.innerHTML = DONE_SVG;
+    ctrl.copyBtn.title = copiedTitle ? `已复制：${copiedTitle}` : "已复制剧名";
+    ctrl.copyResetTimer = window.setTimeout(() => {
+      ctrl.copyResetTimer = undefined;
+      if (!ctrl.copyBtn.isConnected) return;
+      ctrl.copyBtn.dataset.state = "idle";
+      ctrl.copyBtn.innerHTML = COPY_SVG;
+      this.updateCopyTooltip(ctrl);
+    }, 1800);
+  }
+
   private createControlElement(row: MatchedListRow): MountedControl {
     const container = this.doc.createElement("span");
     container.className = "ptqb-row-ctl";
@@ -181,6 +246,15 @@ export class ListRowEnhancer {
     pushBtn.setAttribute("aria-label", "快捷推送到 QB");
     pushBtn.title = "快捷推送到 QB（点击选择目录直推）";
     pushBtn.innerHTML = SEND_SVG;
+
+    const copyBtn = this.doc.createElement("button");
+    copyBtn.type = "button";
+    copyBtn.className = "ptqb-row-copy";
+    copyBtn.dataset.state = "idle";
+    copyBtn.setAttribute("aria-label", "复制剧名");
+    const previewTitle = this.resolveMediaTitle(row);
+    copyBtn.title = previewTitle ? `复制剧名：${previewTitle}` : "提取并复制剧名";
+    copyBtn.innerHTML = COPY_SVG;
 
     const stopAndPrevent = (e: Event) => {
       e.preventDefault();
@@ -211,10 +285,27 @@ export class ListRowEnhancer {
       this.callbacks.onQuickPushClick(latest, pushBtn.getBoundingClientRect());
     });
 
+    copyBtn.addEventListener("mousedown", stopOnly);
+    copyBtn.addEventListener("auxclick", stopAndPrevent);
+    copyBtn.addEventListener("click", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const latest = this.mounted.get(row.key)?.row ?? row;
+      const extracted = this.resolveMediaTitle(latest);
+      Promise.resolve(this.callbacks.onCopyTitleClick(latest, extracted))
+        .then((copied) => {
+          if (copied) {
+            this.flashCopiedState(row.key, extracted);
+          }
+        })
+        .catch(() => {});
+    });
+
     container.appendChild(checkBtn);
     container.appendChild(pushBtn);
+    container.appendChild(copyBtn);
 
-    return { key: row.key, row, container, checkBtn, pushBtn };
+    return { key: row.key, row, container, checkBtn, pushBtn, copyBtn };
   }
 
   /**
@@ -350,10 +441,14 @@ export class ListRowEnhancer {
     for (const [key, ctrl] of this.mounted.entries()) {
       const next = nextByKey.get(key);
       if (!next || !ctrl.container.isConnected || next.anchorEl !== ctrl.row.anchorEl) {
+        if (ctrl.copyResetTimer !== undefined) {
+          window.clearTimeout(ctrl.copyResetTimer);
+        }
         ctrl.container.remove();
         this.mounted.delete(key);
       } else {
         ctrl.row = next;
+        this.updateCopyTooltip(ctrl);
       }
     }
 
@@ -391,6 +486,9 @@ export class ListRowEnhancer {
 
   public clearControls(): void {
     for (const ctrl of this.mounted.values()) {
+      if (ctrl.copyResetTimer !== undefined) {
+        window.clearTimeout(ctrl.copyResetTimer);
+      }
       ctrl.container.remove();
     }
     this.mounted.clear();

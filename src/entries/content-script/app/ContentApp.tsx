@@ -160,6 +160,19 @@ export const ContentApp: React.FC<ContentAppProps> = ({ siteMatch, routeVersion 
     );
   }, []);
 
+  const handleCopyRowTitle = useCallback(
+    async (_row: MatchedListRow, extractedTitle: string): Promise<boolean> => {
+      if (!extractedTitle) {
+        notify("未能从标题中提取到剧名", "warning");
+        return false;
+      }
+      const ok = await copyText(extractedTitle);
+      notify(ok ? `已复制剧名：${extractedTitle}` : "复制剧名失败", ok ? "success" : "error");
+      return ok;
+    },
+    [notify],
+  );
+
   const markKeysPushing = useCallback((keys: string[], pushing: boolean) => {
     setPushingRowKeys((prev) => {
       const next = new Set(prev);
@@ -198,11 +211,13 @@ export const ContentApp: React.FC<ContentAppProps> = ({ siteMatch, routeVersion 
       enhancerRef.current = new ListRowEnhancer(document, {
         onToggleSelect: handleToggleRowSelect,
         onQuickPushClick: handleQuickPushClick,
+        onCopyTitleClick: handleCopyRowTitle,
       });
     } else {
       enhancerRef.current.setCallbacks({
         onToggleSelect: handleToggleRowSelect,
         onQuickPushClick: handleQuickPushClick,
+        onCopyTitleClick: handleCopyRowTitle,
       });
     }
 
@@ -317,6 +332,7 @@ export const ContentApp: React.FC<ContentAppProps> = ({ siteMatch, routeVersion 
     siteReadyVersion,
     handleToggleRowSelect,
     handleQuickPushClick,
+    handleCopyRowTitle,
   ]);
 
   // 组件卸载时彻底移除注入的行内控件与样式

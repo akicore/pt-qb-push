@@ -72,9 +72,9 @@ export const GeneralTab: React.FC<GeneralTabProps> = ({
 
         <label className="flex items-center justify-between gap-3 border-t border-slate-100 py-1 pt-2.5 cursor-pointer">
           <div>
-            <div className="text-xs font-medium text-slate-800">在种子列表页显示快捷推送与勾选框</div>
+            <div className="text-xs font-medium text-slate-800">在种子列表页显示快捷操作按钮</div>
             <div className="text-[11px] text-slate-500">
-              在 PT 站种子列表每行标题前添加快捷推送按钮与勾选框，支持一键选目录推送和吸底批量推送
+              在 PT 站种子列表每行标题前添加勾选框、快捷推送与复制剧名按钮，支持一键选目录推送、提取复制剧名和吸底批量推送
             </div>
           </div>
           <input
